@@ -164,6 +164,16 @@ export class ProductQueryDto {
   @IsOptional() @IsBoolean() @Type(() => Boolean)
   verifiedOnly?: boolean;
 
+  // Quality specification filters (rice/paddy listings with riceDetails)
+  @IsOptional() @IsNumber() @Type(() => Number) @Min(0)
+  maxMoisture?: number;
+
+  @IsOptional() @IsNumber() @Type(() => Number) @Min(0)
+  minGrainLength?: number;
+
+  @IsOptional() @IsNumber() @Type(() => Number) @Min(0)
+  maxBroken?: number;
+
   @IsOptional() @IsString()
   sortBy?: string;  // price_asc | price_desc | rating | newest
 

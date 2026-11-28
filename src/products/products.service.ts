@@ -84,7 +84,7 @@ export class ProductsService {
 
   // ─── FIND ALL (with search & filters) ─────────────────────────────────────
   async findAll(query: ProductQueryDto) {
-    const { search, category, province, city, variety, stage, minPrice, maxPrice, verifiedOnly, sortBy, page = 1, limit = 20 } = query;
+    const { search, category, province, city, variety, stage, minPrice, maxPrice, verifiedOnly, maxMoisture, minGrainLength, maxBroken, sortBy, page = 1, limit = 20 } = query;
     const skip = (page - 1) * limit;
 
     const where: any = { status: ProductStatus.ACTIVE };
@@ -113,10 +113,15 @@ export class ProductsService {
     // it incrementally across two separate `if` blocks meant `variety`
     // silently did nothing unless `stage` happened to run first and create
     // the object. Combining them here fixes that.
-    if (variety || stage) {
+    const hasSpecFilter = maxMoisture !== undefined || minGrainLength !== undefined || maxBroken !== undefined;
+    if (variety || stage || hasSpecFilter) {
       where.riceDetails = {
         ...(variety && { variety: { contains: variety, mode: 'insensitive' } }),
         ...(stage && { stage }),
+        // Listings without the measurement are excluded when its filter is used.
+        ...(maxMoisture !== undefined && { moisturePct: { lte: maxMoisture } }),
+        ...(minGrainLength !== undefined && { grainLengthMm: { gte: minGrainLength } }),
+        ...(maxBroken !== undefined && { brokenPct: { lte: maxBroken } }),
       };
     }
     if (verifiedOnly) where.seller = { ...(where.seller || {}), kycStatus: 'APPROVED' };
