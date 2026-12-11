@@ -12,11 +12,24 @@ describe('lab request reference + idempotency', () => {
     return { db, svc };
   };
 
-  it('issues TST-YYYY-NNNNNN, computes the fee server-side', async () => {
+  it('issues TST-YYYY-NNNNNN; no formula fee any more (the lab quotes, Milestone 5)', async () => {
     const { svc } = setup();
     const r: any = await svc.createRequest('buyer', { agencyId: 'lab', servicesRequested: ['MOISTURE', 'PURITY'] } as any);
     expect(r.requestNumber).toMatch(/^TST-\d{4}-\d{6}$/);
-    expect(Number(r.fee)).toBe(1350);
+    expect(Number(r.fee)).toBe(0);
+    expect(r.requestedMetrics).toEqual([
+      { id: 'MOISTURE', name: 'MOISTURE', unit: null, valueType: null },
+      { id: 'PURITY', name: 'PURITY', unit: null, valueType: null },
+    ]);
+  });
+
+  it("refuses another seller's listing (must use the product-page flow) but allows the requester's own", async () => {
+    const { svc, db } = setup();
+    db.product.seed({ id: 'p-other', sellerId: 'someone-else' });
+    db.product.seed({ id: 'p-own', sellerId: 'buyer' });
+    await expect(svc.createRequest('buyer', { agencyId: 'lab', productId: 'p-other', servicesRequested: ['MOISTURE'] } as any)).rejects.toThrow(/product page/);
+    await expect(svc.createRequest('buyer', { agencyId: 'lab', productId: 'ghost', servicesRequested: ['MOISTURE'] } as any)).rejects.toThrow(/not found/);
+    await expect(svc.createRequest('buyer', { agencyId: 'lab', productId: 'p-own', servicesRequested: ['MOISTURE'] } as any)).resolves.toBeDefined();
   });
 
   it('numbers are unique per request', async () => {

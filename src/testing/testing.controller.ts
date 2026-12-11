@@ -9,13 +9,17 @@ import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { TestingStatus } from '@prisma/client';
+import { ApprovedUserGuard } from '../common/guards/approved-user.guard';
+import { TestingFlowService, CreateProductTestDto, SellerAcceptDto, SellerRejectDto } from './testing-flow.service';
 import { Headers } from '@nestjs/common';
+import { TestingResultsService, SaveResultsDto, ShareResultsDto } from './testing-results.service';
+import { TestingQuoteService, SendQuoteDto, LabDeclineDto, QuoteResponseDto, QuoteRejectDto } from './testing-quote.service';
 import { IDEM } from '../transport/transport.shared';
 
 // ─── TESTING CONTROLLER ───────────────────────────────────────────────────────
 @Controller('testing')
 export class TestingController {
-  constructor(private readonly testingService: TestingService) {}
+  constructor(private readonly testingService: TestingService, private readonly flow: TestingFlowService, private readonly quotes: TestingQuoteService, private readonly results: TestingResultsService) {}
 
   @Get('agencies')
   findAgencies(@Query() query: AgencyQueryDto) {
@@ -51,12 +55,89 @@ export class TestingController {
     return this.testingService.createRequest(userId, dto);
   }
 
+  // ── Milestone 3: product-linked, seller-confirmed requests ─────────────
+  @Get('product-options/:productId')
+  @UseGuards(JwtAuthGuard)
+  productOptions(@Param('productId') productId: string, @Query('cropId') cropId?: string, @Query('stageId') stageId?: string) {
+    return this.flow.options(productId, cropId, stageId);
+  }
+
+  @Post('requests/for-product')
+  @RequireApproved()
+  createForProduct(@CurrentUser('id') userId: string, @Body() dto: CreateProductTestDto, @Headers('idempotency-key') key?: string) {
+    if (key && IDEM.test(key)) dto.clientRequestId = key;
+    return this.flow.create(userId, dto);
+  }
+
+  @Post('requests/:id/cancel')
+  @RequireApproved()
+  cancelMine(@Param('id') id: string, @CurrentUser('id') userId: string, @Body('comment') comment?: string) {
+    return this.quotes.cancel(userId, id, comment);
+  }
+
+  // ── Milestone 4A: laboratory quotation + buyer approval ───────────────
+  @Get('lab/requests/:id/quote-draft')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  quoteDraft(@Param('id') id: string, @CurrentUser('id') userId: string) { return this.quotes.draft(userId, id); }
+
+  @Post('lab/requests/:id/quote')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  sendQuote(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SendQuoteDto) { return this.quotes.send(userId, id, dto); }
+
+  @Post('lab/requests/:id/decline')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  labDecline(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: LabDeclineDto) { return this.quotes.decline(userId, id, dto); }
+
+  @Post('requests/:id/quote/approve')
+  @RequireApproved()
+  approveQuote(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: QuoteResponseDto) { return this.quotes.approve(userId, id, dto); }
+
+  @Post('requests/:id/quote/reject')
+  @RequireApproved()
+  rejectQuote(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: QuoteRejectDto) { return this.quotes.reject(userId, id, dto); }
+
+  // ── Milestone 4B: lab results + buyer opt-in sharing ───────────────────
+  @Post('lab/requests/:id/results')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  saveResults(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SaveResultsDto) { return this.results.save(userId, id, dto); }
+
+  @Post('requests/:id/share')
+  @RequireApproved()
+  shareResults(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: ShareResultsDto) { return this.results.setShare(userId, id, dto.share); }
+
+  @Get('requests/:id/quotes')
+  @UseGuards(JwtAuthGuard)
+  listQuotes(@Param('id') id: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) { return this.quotes.list(id, userId, role); }
+
+  @Get('requests/:id/history')
+  @UseGuards(JwtAuthGuard)
+  history(@Param('id') id: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) {
+    return this.flow.history(id, userId, role);
+  }
+
+  @Get('seller/requests')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('SELLER')
+  sellerList(@CurrentUser('id') userId: string) { return this.flow.sellerList(userId); }
+
+  @Get('seller/requests/:id')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('SELLER')
+  sellerGet(@Param('id') id: string, @CurrentUser('id') userId: string) { return this.flow.sellerGet(userId, id); }
+
+  @Post('seller/requests/:id/accept')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('SELLER')
+  sellerAccept(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SellerAcceptDto) { return this.flow.accept(userId, id, dto); }
+
+  @Post('seller/requests/:id/reject')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('SELLER')
+  sellerReject(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SellerRejectDto) { return this.flow.reject(userId, id, dto); }
+
   @Get('requests/my')
   @UseGuards(JwtAuthGuard)
-  getMyRequests(
+  async getMyRequests(
     @CurrentUser('id') userId: string,
     @Query('role') role: 'requester' | 'agency' = 'requester',
   ) {
+    await this.quotes.expireStale(role === 'agency' ? { agencyId: userId } : { requesterId: userId });
     return this.testingService.getMyRequests(userId, role);
   }
 
@@ -66,8 +147,9 @@ export class TestingController {
     @Param('id') id: string,
     @CurrentUser('id') userId: string,
     @Body('status') status: TestingStatus,
+    @Body('note') note?: string,
   ) {
-    return this.testingService.updateStatus(id, userId, status);
+    return this.testingService.updateStatus(id, userId, status, note);
   }
 
   @Post('requests/:id/report')

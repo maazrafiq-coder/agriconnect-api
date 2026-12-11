@@ -5,12 +5,14 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/storage/storage.service';
 import { withResolvedMediaUrls } from '../common/storage/media-url.util';
 import { CreateProductDto, UpdateProductDto, ProductQueryDto } from './dto/product.dto';
-import { ProductStatus, OrderStatus, NotificationType } from '@prisma/client';
+import { ProductStatus, OrderStatus, NotificationType, RiceStage } from '@prisma/client';
+import { STAGE_LABELS, splitStageFilter, stageFromText, stagesMatchingSearch } from './stage.util';
 import { recordAudit } from '../common/utils/audit.util';
 import { NotificationsService } from '../notifications/notifications.service';
 
 import { destination } from '../notifications/destinations';
 import { normalizePaymentTerms } from '../offers/terms/payment-terms';
+import { UnitIndex } from '../catalog/unit-index';
 @Injectable()
 export class ProductsService {
   constructor(
@@ -31,9 +33,26 @@ export class ProductsService {
     return Promise.all(products.map((p) => this.resolveProductMedia(p)));
   }
 
+  // A non-rice crop's stage must be one of the catalogue stages for that category.
+  // Returns the catalogue's own spelling, or null when no stage was given.
+  private async resolveStageName(category: string, stageName?: string | null): Promise<string | null> {
+    const wanted = stageName?.trim();
+    if (!wanted) return null;
+    const stages: any[] = await (this.prisma as any).cropStage.findMany({
+      where: { isActive: true, crop: { isActive: true, categorySlug: category } },
+    });
+    const hit = stages.find((s) => s.name.toLowerCase() === wanted.toLowerCase());
+    if (!hit) {
+      throw new BadRequestException(stages.length
+        ? `"${wanted}" is not a stage for this crop. Choose one of: ${stages.map((s) => s.name).join(', ')}`
+        : 'No stages are set up for this category yet');
+    }
+    return hit.name;
+  }
+
   // ─── CREATE ───────────────────────────────────────────────────────────────
   async create(sellerId: string, dto: CreateProductDto) {
-    const { riceDetails, paymentTerms, ...productData } = dto;
+    const { riceDetails, paymentTerms, stageName, ...productData } = dto;
 
     // Category is now admin-managed data, not a hardcoded enum — validate
     // the slug is real and active so listings can't reference a category
@@ -57,9 +76,11 @@ export class ProductsService {
       throw new BadRequestException(`"${productData.unit}" is not a valid unit for the "${category.name}" category`);
     }
 
+    const resolvedStage = riceDetails ? null : await this.resolveStageName(productData.category, stageName);
     const product = await this.prisma.product.create({
       data: {
         ...productData,
+        ...(resolvedStage && { stageName: resolvedStage }),
         ...(paymentTerms ? { paymentTerms: normalizePaymentTerms(paymentTerms) as any } : {}),
         askingPrice: productData.askingPrice,
         sellerId,
@@ -84,7 +105,7 @@ export class ProductsService {
 
   // ─── FIND ALL (with search & filters) ─────────────────────────────────────
   async findAll(query: ProductQueryDto) {
-    const { search, category, province, city, variety, stage, minPrice, maxPrice, verifiedOnly, maxMoisture, minGrainLength, maxBroken, sortBy, page = 1, limit = 20 } = query;
+    const { search, category, province, city, variety, stage, minPrice, maxPrice, displayUnit, minQty, verifiedOnly, maxMoisture, minGrainLength, maxBroken, sortBy, page = 1, limit = 20 } = query;
     const skip = (page - 1) * limit;
 
     const where: any = { status: ProductStatus.ACTIVE };
@@ -97,6 +118,9 @@ export class ProductsService {
         { locationProvince: { contains: search, mode: 'insensitive' } },
         { category: { contains: search, mode: 'insensitive' } },
         { riceDetails: { variety: { contains: search, mode: 'insensitive' } } },
+        // Milestone 7: searching "paddy" or "milled white" also matches the product stage.
+        { stageName: { contains: search, mode: 'insensitive' } },
+        ...(stagesMatchingSearch(search).length ? [{ riceDetails: { stage: { in: stagesMatchingSearch(search) } } }] : []),
         { seller: { profile: { fullName: { contains: search, mode: 'insensitive' } } } },
         { seller: { profile: { businessName: { contains: search, mode: 'insensitive' } } } },
       ];
@@ -104,25 +128,47 @@ export class ProductsService {
     if (category) where.category = category;
     if (province) where.locationProvince = { contains: province, mode: 'insensitive' };
     if (city) where.locationCity = { contains: city, mode: 'insensitive' };
-    if (minPrice || maxPrice) {
-      where.askingPrice = {};
-      if (minPrice) where.askingPrice.gte = minPrice;
-      if (maxPrice) where.askingPrice.lte = maxPrice;
+    // Milestone 2B: with a display unit, price/quantity filters mean "per that
+    // unit" and are applied per listing unit; without one they are unchanged.
+    let unitIndex: UnitIndex | null = null;
+    let target: ReturnType<UnitIndex['displayTarget']> = null;
+    if (displayUnit) {
+      unitIndex = await UnitIndex.load(this.prisma);
+      target = unitIndex.displayTarget(displayUnit);
+      if (!target) throw new BadRequestException(`"${displayUnit}" is not available as a display unit`);
+      const clauses = unitIndex.filterClauses(target, { minPrice, maxPrice, minQty });
+      if (clauses.length) where.AND = [...(where.AND || []), ...clauses];
+    } else {
+      if (minPrice || maxPrice) {
+        where.askingPrice = {};
+        if (minPrice) where.askingPrice.gte = minPrice;
+        if (maxPrice) where.askingPrice.lte = maxPrice;
+      }
+      if (minQty !== undefined) where.quantity = { gte: minQty };
     }
     // NOTE: riceDetails filter object must be built in one place — building
     // it incrementally across two separate `if` blocks meant `variety`
     // silently did nothing unless `stage` happened to run first and create
     // the object. Combining them here fixes that.
     const hasSpecFilter = maxMoisture !== undefined || minGrainLength !== undefined || maxBroken !== undefined;
-    if (variety || stage || hasSpecFilter) {
+    if (variety || hasSpecFilter) {
       where.riceDetails = {
         ...(variety && { variety: { contains: variety, mode: 'insensitive' } }),
-        ...(stage && { stage }),
         // Listings without the measurement are excluded when its filter is used.
         ...(maxMoisture !== undefined && { moisturePct: { lte: maxMoisture } }),
         ...(minGrainLength !== undefined && { grainLengthMm: { gte: minGrainLength } }),
         ...(maxBroken !== undefined && { brokenPct: { lte: maxBroken } }),
       };
+    }
+    // A stage is either a rice stage (riceDetails.stage) or a catalogue stage name
+    // of another crop (Product.stageName). Several can be given; any one matches.
+    if (stage) {
+      const { rice, names } = splitStageFilter(stage);
+      const ors: any[] = [
+        ...(rice.length ? [{ riceDetails: { stage: { in: rice } } }] : []),
+        ...names.map((n) => ({ stageName: { equals: n, mode: 'insensitive' } })),
+      ];
+      if (ors.length) where.AND = [...(where.AND || []), { OR: ors }];
     }
     if (verifiedOnly) where.seller = { ...(where.seller || {}), kycStatus: 'APPROVED' };
 
@@ -135,32 +181,90 @@ export class ProductsService {
       }
     })();
 
-    const [data, total] = await Promise.all([
-      this.prisma.product.findMany({
-        where,
-        include: {
-          riceDetails: true,
-          seller: {
-            select: {
-              id: true,
-              kycStatus: true,
-              profile: { select: { fullName: true, city: true, profilePhotoUrl: true } },
-            },
-          },
-          media: { where: { type: 'image' }, take: 1, orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }] },
-          _count: { select: { offers: true } },
+    const include = {
+      riceDetails: true,
+      seller: {
+        select: {
+          id: true,
+          kycStatus: true,
+          profile: { select: { fullName: true, city: true, profilePhotoUrl: true } },
         },
-        orderBy,
-        skip,
-        take: limit,
-      }),
-      this.prisma.product.count({ where }),
-    ]);
+      },
+      media: { where: { type: 'image' }, take: 1, orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }] },
+      _count: { select: { offers: true } },
+    } as any;
 
+    let data: any[];
+    let total: number;
+    if (target && unitIndex && (sortBy === 'price_asc' || sortBy === 'price_desc')) {
+      // Sorting by price must compare like with like: Rs 400/Kg vs Rs 15,000/Maund.
+      // So rank by price per display unit (listings that can't be converted go last),
+      // then page the ranked ids. Prisma cannot ORDER BY a per-unit computed value.
+      const rows = await this.prisma.product.findMany({ where, select: { id: true, unit: true, category: true, askingPrice: true, createdAt: true } });
+      const dir = sortBy === 'price_asc' ? 1 : -1;
+      const ranked = rows
+        .map((r: any) => ({ id: r.id, price: unitIndex!.priceIn(r, target!), t: +new Date(r.createdAt) }))
+        .sort((a: any, b: any) => {
+          if (a.price === null && b.price === null) return b.t - a.t;
+          if (a.price === null) return 1;
+          if (b.price === null) return -1;
+          return (a.price - b.price) * dir || b.t - a.t;
+        });
+      total = ranked.length;
+      const pageIds = ranked.slice(skip, skip + limit).map((r: any) => r.id);
+      const found = await this.prisma.product.findMany({ where: { id: { in: pageIds } }, include });
+      const byId = new Map(found.map((p: any) => [p.id, p]));
+      data = pageIds.map((id: string) => byId.get(id)).filter(Boolean) as any[];
+    } else {
+      [data, total] = await Promise.all([
+        this.prisma.product.findMany({ where, include, orderBy, skip, take: limit }),
+        this.prisma.product.count({ where }),
+      ]);
+    }
+
+    const resolved = await this.resolveProductsMedia(data);
     return {
-      data: await this.resolveProductsMedia(data),
-      meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
+      data: unitIndex && target ? resolved.map((p: any) => ({ ...p, converted: unitIndex!.convert(p, target!) })) : resolved,
+      meta: { total, page, limit, totalPages: Math.ceil(total / limit), ...(target && { displayUnit: target.name }) },
     };
+  }
+
+  // ─── STAGE OPTIONS (Milestone 7, extended to other crops) ─────────────────
+  // What the marketplace stage filter offers, with how many live listings each
+  // stage has right now (optionally within one category). Rice stages come from
+  // riceDetails; other crops' stages come from the crop catalogue. No prices.
+  async stageOptions(category?: string) {
+    const live = { status: ProductStatus.ACTIVE, ...(category && { category }) };
+    const [riceRows, nameRows, crops]: any[] = await Promise.all([
+      (this.prisma.riceProductDetail as any).groupBy({ by: ['stage'], where: { product: live }, _count: { _all: true } }),
+      (this.prisma.product as any).groupBy({ by: ['stageName'], where: { ...live, stageName: { not: null } }, _count: { _all: true } }),
+      (this.prisma as any).crop.findMany({
+        where: { isActive: true, ...(category && { categorySlug: category }) },
+        include: { stages: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] } },
+      }),
+    ]);
+    const riceCounts = new Map<string, number>(riceRows.map((r: any) => [r.stage, r._count._all]));
+    const nameCounts = new Map<string, number>(nameRows.map((r: any) => [String(r.stageName).toLowerCase(), r._count._all]));
+
+    const out: { value: string; label: string; count: number }[] = [];
+    // Rice stages: always for "all categories" and for rice; for other categories only if they have any.
+    const riceTotal = Array.from(riceCounts.values()).reduce((a, b) => a + b, 0);
+    if (!category || category === 'rice' || riceTotal > 0) {
+      for (const v of Object.keys(STAGE_LABELS) as RiceStage[]) out.push({ value: v, label: STAGE_LABELS[v], count: riceCounts.get(v) ?? 0 });
+    }
+    // Catalogue stages of other crops (rice-named ones are already covered above).
+    const seen = new Set<string>();
+    for (const crop of crops) {
+      for (const st of crop.stages) {
+        const key = st.name.toLowerCase();
+        if (stageFromText(st.name) || seen.has(key)) continue;
+        const count = nameCounts.get(key) ?? 0;
+        if (!category && count === 0) continue;   // without a category, only stages that exist on live listings
+        seen.add(key);
+        out.push({ value: st.name, label: st.name, count });
+      }
+    }
+    return out;
   }
 
   // ─── FIND ONE ─────────────────────────────────────────────────────────────
@@ -171,7 +275,7 @@ export class ProductsService {
     ProductStatus.ACTIVE, ProductStatus.UNDER_OFFER, ProductStatus.SOLD,
   ];
 
-  async findOne(id: string, viewer?: { id: string; role: string }) {
+  async findOne(id: string, viewer?: { id: string; role: string }, displayUnit?: string) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       include: {
@@ -194,7 +298,7 @@ export class ProductsService {
             },
           },
         },
-        media: { orderBy: { sortOrder: 'asc' } },
+        media: { orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }] },
         certDocuments: true,
         _count: { select: { offers: true } },
       },
@@ -222,8 +326,18 @@ export class ProductsService {
       ? ratings.reduce((sum, r) => sum + r.rating, 0) / ratings.length
       : 0;
 
+    // Milestone 2B: the same listing expressed in the buyer's preferred unit.
+    // An unknown / unavailable unit is ignored here (the page still opens).
+    let converted: any = null;
+    if (displayUnit) {
+      const index = await UnitIndex.load(this.prisma);
+      const target = index.displayTarget(displayUnit);
+      converted = target ? index.convert(product, target) : null;
+    }
+
     return {
       ...product,
+      converted,
       media: await withResolvedMediaUrls(this.storage, product.media),
       seller: {
         ...product.seller,
@@ -307,7 +421,11 @@ export class ProductsService {
       throw new BadRequestException(`A ${product.status.toLowerCase()} listing cannot be edited.`);
     }
 
-    const { riceDetails, paymentTerms, ...fields } = dto;
+    const { riceDetails, paymentTerms, stageName, ...fields } = dto;
+    // '' clears the stage; a name must exist in the catalogue for this listing's category.
+    const resolvedStage = stageName === undefined ? undefined
+      : stageName.trim() === '' ? null
+      : await this.resolveStageName(product.category, stageName);
     const nextQty = fields.quantity ?? product.quantity;
     const nextMin = fields.minOrderQty ?? product.minOrderQty;
     if (nextMin > nextQty) {
@@ -318,6 +436,7 @@ export class ProductsService {
       where: { id },
       data: {
         ...fields,
+        ...(resolvedStage !== undefined && { stageName: resolvedStage }),
         ...(paymentTerms ? { paymentTerms: normalizePaymentTerms(paymentTerms) as any } : {}),
         ...(fields.harvestDate && { harvestDate: new Date(fields.harvestDate) }),
         ...(riceDetails && {
@@ -388,15 +507,65 @@ export class ProductsService {
   }
 
   // ─── UPLOAD MEDIA ─────────────────────────────────────────────────────────
+  // Photo rules (Milestone 1). Real content type is verified from the file's
+  // bytes by the storage engine; here we enforce the business limits.
+  static readonly MAX_IMAGES_PER_LISTING = 10;
+  static readonly MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+  static readonly IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/webp'];
+
+  private async discardUploads(files: any[]) {
+    // Uploaded to the bucket before the service ran — remove what we refuse.
+    for (const f of files) {
+      if (f?.filename && this.storage.isBucketKey?.(f.filename)) {
+        await this.storage.deleteObject(f.filename).catch(() => undefined);
+      }
+    }
+  }
+
   async addMedia(productId: string, sellerId: string, files: any[], type: string) {
+    const list = files || [];
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
-    if (!product) throw new NotFoundException('Product not found');
-    if (product.sellerId !== sellerId) throw new ForbiddenException('Not your listing');
+    if (!product) { await this.discardUploads(list); throw new NotFoundException('Product not found'); }
+    if (product.sellerId !== sellerId) { await this.discardUploads(list); throw new ForbiddenException('Not your listing'); }
+    if (product.status === ProductStatus.REMOVED) {
+      await this.discardUploads(list);
+      throw new BadRequestException('This listing has been removed and cannot be edited');
+    }
+    if (type !== 'image' && type !== 'document') {
+      await this.discardUploads(list);
+      throw new BadRequestException('type must be "image" or "document"');
+    }
+    if (list.length === 0) throw new BadRequestException('No files received');
 
-    const existingCount = await this.prisma.productMedia.count({ where: { productId, type: 'image' } });
+    if (type === 'image') {
+      const bad = list.find((f) => !ProductsService.IMAGE_MIMES.includes(f.mimetype));
+      if (bad) {
+        await this.discardUploads(list);
+        throw new BadRequestException(`"${bad.originalname}" is not a JPG, PNG or WebP image`);
+      }
+      const big = list.find((f) => (f.size ?? 0) > ProductsService.MAX_IMAGE_BYTES);
+      if (big) {
+        await this.discardUploads(list);
+        throw new BadRequestException(`"${big.originalname}" is larger than 5 MB`);
+      }
+    }
 
-    const created = await Promise.all(
-      files.map((file, index) =>
+    const existing = await this.prisma.productMedia.findMany({
+      where: { productId, type },
+      select: { id: true, isPrimary: true, sortOrder: true },
+    });
+    if (type === 'image' && existing.length + list.length > ProductsService.MAX_IMAGES_PER_LISTING) {
+      await this.discardUploads(list);
+      throw new BadRequestException(
+        `A listing can have at most ${ProductsService.MAX_IMAGES_PER_LISTING} photos (it already has ${existing.length})`,
+      );
+    }
+
+    const hasPrimary = existing.some((m) => m.isPrimary);
+    const nextOrder = existing.reduce((m, x) => Math.max(m, x.sortOrder ?? 0), -1) + 1;
+
+    const created = await this.prisma.$transaction(
+      list.map((file, index) =>
         this.prisma.productMedia.create({
           data: {
             productId,
@@ -406,15 +575,44 @@ export class ProductsService {
             // source of truth. See common/storage/media-url.util.ts.
             url: `/uploads/products/${file.filename}`,
             s3Key: file.filename,
-            sortOrder: existingCount + index,
-            // First image uploaded becomes the display picture automatically —
-            // shown on the marketplace card face. Seller can change it later.
-            isPrimary: type === 'image' && existingCount === 0 && index === 0,
+            label: type === 'image' ? undefined : file.originalname,
+            sortOrder: nextOrder + index,
+            // The first image on a listing with no display picture becomes
+            // the display picture automatically; the seller can change it.
+            isPrimary: type === 'image' && !hasPrimary && index === 0,
           },
-        })
-      )
+        }),
+      ),
     );
     return withResolvedMediaUrls(this.storage, created);
+  }
+
+  // Remove one photo/document. If it was the display picture, the next image
+  // (by order) is promoted so the listing never loses its card photo while
+  // other photos remain.
+  async removeMedia(mediaId: string, sellerId: string) {
+    const media = await this.prisma.productMedia.findUnique({ where: { id: mediaId }, include: { product: true } });
+    if (!media) throw new NotFoundException('Media not found');
+    if (media.product.sellerId !== sellerId) throw new ForbiddenException('Not your listing');
+    if (media.product.status === ProductStatus.REMOVED) {
+      throw new BadRequestException('This listing has been removed and cannot be edited');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.productMedia.delete({ where: { id: mediaId } });
+      if (media.isPrimary && media.type === 'image') {
+        const next = await tx.productMedia.findFirst({
+          where: { productId: media.productId, type: 'image' },
+          orderBy: { sortOrder: 'asc' },
+        });
+        if (next) await tx.productMedia.update({ where: { id: next.id }, data: { isPrimary: true } });
+      }
+    });
+    // Best-effort bucket cleanup; legacy rows (bare filename) have nothing to delete.
+    if (this.storage.isBucketKey?.(media.s3Key)) {
+      await this.storage.deleteObject(media.s3Key as string).catch(() => undefined);
+    }
+    return { message: 'Removed' };
   }
 
   // Sets which image shows on the listing card face — clears any previous flag first.
@@ -439,7 +637,7 @@ export class ProductsService {
         // Show the display picture specifically — not just "whatever image
         // happens to sort first" — so the seller's own card matches what
         // buyers see on the marketplace.
-        media: { where: { type: 'image' }, orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }], take: 1 },
+        media: { where: { type: 'image' }, orderBy: [{ isPrimary: 'desc' }, { sortOrder: 'asc' }] },
         _count: { select: { offers: true } },
       },
       orderBy: { createdAt: 'desc' },

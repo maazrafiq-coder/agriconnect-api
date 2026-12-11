@@ -89,10 +89,142 @@ model Unit {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
 
+  // ── Milestone 2A: admin-configurable conversion ─────────────────────────
+  // Every convertible unit stores ONE number: how many BASE units it equals
+  // (1 Maund = 40 when the base is Kg). All conversions go through the base,
+  // so a circular or inconsistent relationship cannot be stored. A unit with
+  // dimension NULL is simply not convertible (e.g. "Bales" until configured).
+  symbol           String?                      // short label, e.g. "kg", "md"
+  dimension        String?                      // e.g. "WEIGHT"; units convert only within a dimension
+  isBase           Boolean   @default(false)    // exactly one per dimension (partial unique index in SQL)
+  factorToBase     Decimal?  @db.Decimal(24, 10) // base units in ONE of this unit; base itself = 1
+  sellerSelectable Boolean   @default(true)     // may be chosen on new listings
+  buyerSelectable  Boolean   @default(true)     // offered as a buyer display/search unit
+
   category   Category? @relation(fields: [categoryId], references: [id], onDelete: Cascade)
 
   @@unique([name, categoryId])
+  @@index([dimension])
   @@map("units")
+}
+
+// ─── MILESTONE 6A: CROP-WISE QUALITY TESTING CATALOGUE ──────────────────────
+// Crop / stage / metric master data plus each laboratory's configured services.
+// History is never rewritten: TestingRequest keeps its own servicesRequested /
+// reportData, so editing this catalogue cannot change an old request or report.
+
+enum MetricValueType {
+  QUANTITATIVE
+  QUALITATIVE
+}
+
+enum MetricStatus {
+  PENDING_REVIEW      // submitted by a laboratory, awaiting the administrator
+  APPROVED            // part of the master list
+  REJECTED
+  CHANGES_REQUESTED   // administrator asked the laboratory to amend and resubmit
+}
+
+model Crop {
+  id           String   @id @default(uuid())
+  name         String   @unique
+  slug         String   @unique
+  cropGroup    String   // CEREAL | CASH_OILSEED | PULSE | FRUIT | VEGETABLE | OTHER (free text, admin editable)
+  categorySlug String?  // optional link to Category.slug used by the marketplace
+  isActive     Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  stages       CropStage[]
+  metrics      CropMetric[]
+  labServices  LabTestService[]
+
+  @@map("crops")
+}
+
+model CropStage {
+  id        String   @id @default(uuid())
+  cropId    String
+  name      String   // e.g. "Milled white", "Seed cotton"
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  crop        Crop @relation(fields: [cropId], references: [id], onDelete: Cascade)
+  labServices LabTestService[]
+
+  @@unique([cropId, name])
+  @@map("crop_stages")
+}
+
+// Master list of standardised quality metrics (shared across crops).
+model QualityMetric {
+  id            String          @id @default(uuid())
+  name          String          // standardised display name, e.g. "Moisture"
+  slug          String          @unique
+  valueType     MetricValueType @default(QUANTITATIVE)
+  unit          String?         // "%", "mm", "ppb"… null for qualitative
+  allowedValues String[]        // qualitative options, e.g. colour grades (optional)
+  description   String?
+  status        MetricStatus    @default(APPROVED)
+  isActive      Boolean         @default(true)
+  sortOrder     Int             @default(0)
+  submittedById String?         // laboratory user who proposed it (null = admin/seed)
+  reviewNote    String?
+  mergedIntoId  String?         // Milestone 6B: the approved metric this proposal was merged into (status REJECTED)
+  reviewedById  String?
+  reviewedAt    DateTime?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  crops         CropMetric[]
+  labServices   LabTestService[]
+
+  @@index([status])
+  @@map("quality_metrics")
+}
+
+// Which approved metrics are relevant to which crop (suggested set, editable).
+model CropMetric {
+  id        String   @id @default(uuid())
+  cropId    String
+  metricId  String
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  crop   Crop          @relation(fields: [cropId], references: [id], onDelete: Cascade)
+  metric QualityMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+
+  @@unique([cropId, metricId])
+  @@map("crop_metrics")
+}
+
+// One test a laboratory offers: crop (+ optional stage; null = all stages) x metric.
+// indicativePrice is COMMERCIALLY SENSITIVE: never returned by any seller-facing
+// or public endpoint (only the owning laboratory and admins).
+// SQL migration adds partial unique indexes because stageId may be NULL.
+model LabTestService {
+  id              String   @id @default(uuid())
+  agencyId        String   // TestingAgencyProfile.userId (same convention as TestingRequest)
+  cropId          String
+  stageId         String?
+  metricId        String
+  method          String?  // test method / standard, e.g. "ISO 712"
+  indicativePrice Decimal? @db.Decimal(10, 2)
+  isActive        Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  agency TestingAgencyProfile @relation(fields: [agencyId], references: [userId], onDelete: Cascade)
+  crop   Crop                 @relation(fields: [cropId], references: [id])
+  stage  CropStage?           @relation(fields: [stageId], references: [id])
+  metric QualityMetric        @relation(fields: [metricId], references: [id])
+
+  @@index([agencyId])
+  @@index([cropId, metricId])
+  @@map("lab_test_services")
 }
 
 enum RiceStage {
@@ -232,7 +364,13 @@ enum GatePassStatus {
 }
 
 enum TestingStatus {
+  AWAITING_SELLER   // Milestone 3: buyer submitted, waiting for the seller (lab cannot see it yet)
+  SELLER_REJECTED   // Milestone 3: seller declined; never reaches the lab
   REQUESTED
+  QUOTED            // Milestone 4A: the laboratory sent a quotation; the buyer must approve it
+  LAB_REJECTED      // Milestone 4A: the laboratory declined the request
+  QUOTE_REJECTED    // Milestone 4A: the buyer declined the quotation (the lab may re-quote)
+  QUOTE_EXPIRED     // Milestone 4A: the quotation validity ran out (the lab may re-quote)
   ASSIGNED
   SAMPLE_COLLECTED
   IN_PROGRESS
@@ -437,6 +575,7 @@ model User {
   ratingsGiven      Rating[]          @relation("RatingReviewer")
   ratingsReceived   Rating[]          @relation("RatingReviewed")
   notifications     Notification[]
+  notificationPrefs NotificationPreference[]
   transactions      Transaction[]
 
   @@index([role])
@@ -552,6 +691,9 @@ model Product {
   deliveryTerms    String?
   // Phase 2: seller's default payment terms (see src/offers/terms/payment-terms.ts)
   paymentTerms     Json?
+  // Follow-up to M7: stage of a non-rice crop, chosen from the crop catalogue
+  // (CropStage.name). Rice listings keep their stage in riceDetails.stage.
+  stageName        String?
   status           ProductStatus   @default(DRAFT)
   rejectionNote    String?         // set by admin when status = REJECTED
   viewCount        Int             @default(0)
@@ -573,6 +715,7 @@ model Product {
   @@index([status, createdAt])
   @@map("products")
   @@index([sellerId, status])
+  @@index([stageName])
 }
 
 model RiceProductDetail {
@@ -1207,6 +1350,8 @@ model TestingAgencyProfile {
   user            User             @relation(fields: [userId], references: [id])
   // All testing requests assigned to this agency
   requests        TestingRequest[]
+  // Milestone 6A: configured crop/metric services
+  testServices    LabTestService[]
 
   @@map("testing_agency_profiles")
 }
@@ -1238,11 +1383,40 @@ model TestingRequest {
   createdAt          DateTime      @default(now())
   updatedAt          DateTime      @updatedAt
 
+  // ── Milestone 3: product-linked, seller-confirmed requests (all nullable; legacy rows unaffected)
+  sellerId           String?       // product owner at request time
+  cropId             String?
+  stageName          String?       // product stage / condition chosen or derived
+  requestedMetrics   Json?         // snapshot [{metricId,name,unit,valueType}] - history survives catalogue edits
+  productSnapshot    Json?         // snapshot {name,variety,category,unit,listedQuantity,listingRef}
+  proposedLocation   String?       // buyer's proposal (sampleLocation holds the CURRENT/confirmed one)
+  proposedDate       DateTime?
+  sellerRespondedAt  DateTime?
+  sellerAvailableQty Float?
+  sellerNote         String?
+  sellerRejectReason String?
+  forwardedAt        DateTime?     // when the lab first received it
+
+  // ── Milestone 4A: laboratory quotation + buyer approval (nullable; legacy rows unaffected)
+  currentQuoteId     String?
+  quotedAt           DateTime?
+  approvedAt         DateTime?
+  labRejectReason    String?
+
+  // ── Milestone 4B: structured results + buyer opt-in sharing with the seller
+  results                 Json?      // [{metricId,name,unit,valueType,value,remark}] entered by the lab
+  resultsSavedAt          DateTime?
+  shareResultsWithSeller  Boolean    @default(false)
+  resultsSharedAt         DateTime?
+
   // FIX 1: requester is a plain User; agency is a TestingAgencyProfile
   requester          User                 @relation("TestingRequester", fields: [requesterId], references: [id])
   agency             TestingAgencyProfile @relation(fields: [agencyId], references: [userId])
   order              Order?               @relation(fields: [orderId], references: [id])
+  statusEvents       TestingStatusEvent[]
+  quotes             TestingQuote[]
 
+  @@index([sellerId, status])
   @@unique([requesterId, clientRequestId])
   @@index([requesterId])
   @@index([agencyId])
@@ -1250,6 +1424,55 @@ model TestingRequest {
   @@map("testing_requests")
   @@index([agencyId, status])
   @@index([requesterId, status])
+}
+
+// Milestone 4A: laboratory quotation. One row per version; rows are never deleted, only
+// closed (status SENT -> APPROVED | REJECTED | EXPIRED | SUPERSEDED | WITHDRAWN).
+// NEVER exposed to the seller.
+model TestingQuote {
+  id               String   @id @default(uuid())
+  requestId        String
+  version          Int
+  status           String   @default("SENT")
+  lines            Json     // [{metricId,name,unit,price}] - snapshot
+  otherChargesLabel String?
+  otherCharges     Decimal  @default(0) @db.Decimal(12, 2)
+  subtotal         Decimal  @db.Decimal(12, 2)
+  total            Decimal  @db.Decimal(12, 2)
+  currency         String   @default("PKR")
+  validUntil       DateTime
+  turnaroundDays   Int?
+  note             String?
+  createdById      String
+  createdAt        DateTime @default(now())
+  respondedAt      DateTime?
+  respondedById    String?
+  responseNote     String?
+
+  request TestingRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@unique([requestId, version])
+  @@index([status, validUntil])
+  @@map("testing_quotes")
+}
+
+// Milestone 3: append-only status trail. Rows are never updated or deleted.
+model TestingStatusEvent {
+  id          String   @id @default(uuid())
+  requestId   String
+  fromStatus  String?
+  toStatus    String
+  actorId     String?
+  actorRole   String?  // BUYER | SELLER | LAB | ADMIN | SYSTEM
+  actorName   String?  // person / organisation at the time
+  comment     String?
+  attachments Json?
+  createdAt   DateTime @default(now())
+
+  request TestingRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+  @@map("testing_status_events")
 }
 
 // ─── TRANSPORT ────────────────────────────────────────────────────────────────
@@ -1589,6 +1812,22 @@ model Notification {
 
   @@index([userId, isRead, createdAt])
   @@map("notifications")
+}
+
+// Milestone 8: a person can mute the less important kinds of notification.
+// One row per (user, type) that is muted; no row means "on". Types that carry
+// money, KYC, liens or system notices can never be muted (see notification-prefs.ts).
+model NotificationPreference {
+  id        String           @id @default(uuid())
+  userId    String
+  type      NotificationType
+  muted     Boolean          @default(true)
+  updatedAt DateTime         @updatedAt
+
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type])
+  @@map("notification_preferences")
 }
 
 // ─── TRANSACTIONS ─────────────────────────────────────────────────────────────

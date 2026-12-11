@@ -33,11 +33,14 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PATCH | `/cities/admin/:id/deactivate` | Cities | Staff: ADMIN |
 | PATCH | `/cities/admin/:id/reactivate` | Cities | Staff: ADMIN |
 | GET | `/units/` | Units | Public / token |
+| GET | `/units/buyer` | Units | Public / token |
+| GET | `/units/convert` | Units | Public / token |
 | GET | `/units/admin/all` | Units | Staff: ADMIN |
 | POST | `/units/admin` | Units | Staff: ADMIN |
 | PATCH | `/units/admin/:id` | Units | Staff: ADMIN |
 | PATCH | `/units/admin/:id/deactivate` | Units | Staff: ADMIN |
 | PATCH | `/units/admin/:id/reactivate` | Units | Staff: ADMIN |
+| PATCH | `/units/admin/:id/make-base` | Units | Staff: ADMIN |
 | GET | `/categories/` | Categories | Public / token |
 | GET | `/categories/admin/all` | Categories | Staff: ADMIN |
 | POST | `/categories/admin` | Categories | Staff: ADMIN |
@@ -52,6 +55,10 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/notifications/unread-count` | Notifications | Any logged-in session (read) |
 | PATCH | `/notifications/read-all` | Notifications | Pre-login or own-account action (reviewed exception) |
 | PATCH | `/notifications/:id/read` | Notifications | Pre-login or own-account action (reviewed exception) |
+| GET | `/notifications/centre`, `/notifications/preferences` | Notifications | Any logged-in session (read). Own notifications only (M8). |
+| PATCH | `/notifications/:id/unread` | Notifications | Pre-login or own-account action (reviewed exception), own notifications only (M8) |
+| DELETE | `/notifications/:id`, `/notifications/read` | Notifications | Pre-login or own-account action (reviewed exception), own notifications only (M8) |
+| PUT | `/notifications/preferences` | Notifications | Pre-login or own-account action (reviewed exception). Only OFFER_*, TESTING, TRANSPORT and WAREHOUSE types can be muted (M8). |
 | POST | `/offers/` | Offers | APPROVED account |
 | POST | `/offers/terms/preview` | Offers | APPROVED account |
 | GET | `/offers/received` | Offers | Any logged-in session (read) |
@@ -82,6 +89,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/invoices/:id/void` | SellerInvoices | APPROVED account |
 | POST | `/invoices/:id/replace` | SellerInvoices | APPROVED account |
 | GET | `/products/` | Products | Public / token |
+| GET | `/products/stage-options` | Products | Public. Stage names + live listing counts only (M7), never prices. Registered above `/products/:id`. |
 | GET | `/products/my` | Products | Any logged-in session (read) |
 | GET | `/products/saved` | Products | Any logged-in session (read) |
 | DELETE | `/products/:id` | Products | APPROVED account |
@@ -208,3 +216,28 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/transport-invoices/:id/reject-payment` | TransportInvoices | APPROVED account |
 | POST | `/transport-invoices/:id/void` | TransportInvoices | APPROVED account |
 | POST | `/transport-invoices/:id/replace` | TransportInvoices | APPROVED account |
+
+## Milestone 6A – Quality catalogue and lab test services
+| Route | Access |
+|---|---|
+| `GET /quality/crops`, `GET /quality/crops/:slug/metrics` | Public. Approved/active metrics only. Never carries prices. |
+| `GET/PUT/PATCH/DELETE /quality/lab/services…`, `GET /quality/lab/catalogue/:slug` | TESTING_AGENCY, scoped to the caller's own lab. Writes require an APPROVED account. Only place indicative prices are returned. |
+| `GET/POST/PATCH /quality/lab/metrics` | TESTING_AGENCY. Proposals start PENDING_REVIEW; a lab can only amend its own unapproved metrics. |
+| `/quality/admin/**` | ADMIN only (crops, stages, master metric list, approve / reject / request-changes, seed defaults). |
+| `POST /quality/admin/metrics/:id/merge` | ADMIN only (M6B). Folds a pending/changes-requested metric into an approved one of the same type; moves the lab's services, drops duplicates. `approve` also accepts optional `cropIds`. Labs are notified of every decision; admins are notified of every submission or amendment. |
+
+## Milestone 3 – Seller-confirmed test requests
+| Route | Access |
+|---|---|
+| `GET /testing/product-options/:productId` | Any signed-in user. Labs and metrics only, never prices. |
+| `POST /testing/requests/for-product`, `POST /testing/requests/:id/cancel` | Approved buyer (not the listing owner). Cancel by the requester while AWAITING_SELLER, REQUESTED, QUOTED, QUOTE_REJECTED or QUOTE_EXPIRED (an open quotation is withdrawn). |
+| `GET /testing/seller/requests[/:id]`, `POST …/accept`, `POST …/reject` | SELLER, only requests on their own listings (writes need an APPROVED account). Response is an explicit allow-list with no fee/payment/quotation/report fields. |
+| `GET /testing/lab/requests/:id/quote-draft`, `POST …/quote`, `POST …/decline` | TESTING_AGENCY, only requests assigned to the caller and already forwarded by the seller (writes need an APPROVED account). Draft pre-fills the lab's own indicative prices. |
+| `POST /testing/requests/:id/quote/approve`, `…/quote/reject` | Requesting buyer only (APPROVED account). Approve sets `fee` to the quoted total and moves the request to ASSIGNED. |
+| `GET /testing/requests/:id/quotes` | Requester, quoting lab, admin/moderator. **Never the seller** (404). |
+| `POST /testing/requests` (direct, from the Testing page) | Any APPROVED user. Milestone 5: no formula fee (lab quotes), and a listing owned by someone else is refused (use the product-page flow so the seller confirms). |
+| `POST /testing/lab/requests/:id/results` | TESTING_AGENCY, own request, only while SAMPLE_COLLECTED / IN_PROGRESS. Report submission for seller-confirmed requests needs a result for every test. |
+| `POST /testing/requests/:id/share` | Requesting buyer only. Opt-in (default off) to let the seller see results; the seller can then also download the report file (`GET …/report-file`) once COMPLETED. |
+| `GET /testing/requests/:id/history` | Requester, listing seller (quotation steps removed, quote statuses collapsed to REQUESTED), assigned lab (only from the point it was forwarded), admin/moderator. |
+| Lab endpoints (`requests/my?role=agency`, status, report, upload) | AWAITING_SELLER and SELLER_REJECTED requests are hidden from the lab (404). |
+| `GET /orders/:id` | Seller sees testing requests reduced to an allow-list (no fee/payment/report/quotation; quote statuses shown as REQUESTED); buyer unchanged. |

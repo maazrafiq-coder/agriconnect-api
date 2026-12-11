@@ -1,0 +1,37 @@
+import { Test } from '@nestjs/testing';
+import { OrdersService } from './offers.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+
+// Milestone 3: the order detail is shared by buyer and seller. Laboratory pricing on the
+// order's testing requests must be visible to the buyer only, never the seller.
+describe('OrdersService.findOne — laboratory price privacy', () => {
+  let service: OrdersService;
+  const testing = [{
+    id: 't1', requestNumber: 'TST-1', status: 'REQUESTED', sellerId: 'seller-1', servicesRequested: ['Moisture'],
+    scheduledDate: null, sampleLocation: 'Godown', createdAt: new Date(), fee: 12345, paymentStatus: 'UNPAID', reportData: { x: 1 },
+    agency: { name: 'Lab One', city: 'Lahore', user: { profile: { fullName: 'Owner Name' } } },
+  }];
+  const order = () => ({ id: 'o1', sellerId: 'seller-1', buyerId: 'buyer-1', totalAmount: 100, paymentTermsSnapshot: null, testingRequests: testing.map((t) => ({ ...t })) });
+
+  beforeEach(async () => {
+    const prisma: any = { order: { findUnique: jest.fn().mockImplementation(async () => order()) } };
+    const mod = await Test.createTestingModule({
+      providers: [OrdersService, { provide: PrismaService, useValue: prisma }, { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } }],
+    }).compile();
+    service = mod.get(OrdersService);
+  });
+
+  it('seller gets an allow-listed testing view without fee, payment or report', async () => {
+    const r: any = await service.findOne('o1', 'seller-1');
+    expect(r.testingRequests).toHaveLength(1);
+    const json = JSON.stringify(r.testingRequests);
+    expect(json).not.toMatch(/fee|12345|paymentStatus|reportData|Owner Name/);
+    expect(r.testingRequests[0]).toMatchObject({ requestNumber: 'TST-1', agency: { name: 'Lab One' } });
+  });
+
+  it('buyer still sees the full request including the fee', async () => {
+    const r: any = await service.findOne('o1', 'buyer-1');
+    expect(r.testingRequests[0].fee).toBe(12345);
+  });
+});

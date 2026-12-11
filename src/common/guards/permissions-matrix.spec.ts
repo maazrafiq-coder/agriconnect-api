@@ -61,6 +61,9 @@ const LIMITED_SESSION_MUTATIONS = new Set<string>([
   'ReviewController POST respond',
   // own notifications
   'NotificationsController PATCH markAllRead', 'NotificationsController PATCH markRead',
+  // M8: the same housekeeping on one's own notifications (unread, delete, clear read, mute settings)
+  'NotificationsController PATCH markUnread', 'NotificationsController DELETE remove',
+  'NotificationsController DELETE clearRead', 'NotificationsController PUT setPreference',
   // bookmarking a public listing is browsing, not a transaction
   'ProductsController POST save',
   // chat on a booking the caller already owns - ownership is enforced in the service

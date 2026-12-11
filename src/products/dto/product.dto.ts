@@ -92,6 +92,10 @@ export class CreateProductDto {
   @ValidateNested()
   @Type(() => RiceDetailDto)
   riceDetails?: RiceDetailDto;
+
+  // Stage of a non-rice crop; must be one of the crop catalogue's stages for this category.
+  @IsOptional() @IsString()
+  stageName?: string;
 }
 
 export class UpdateProductDto {
@@ -134,6 +138,9 @@ export class UpdateProductDto {
   @ValidateNested()
   @Type(() => RiceDetailDto)
   riceDetails?: RiceDetailDto;
+
+  @IsOptional() @IsString()
+  stageName?: string;
 }
 
 export class ProductQueryDto {
@@ -163,6 +170,16 @@ export class ProductQueryDto {
 
   @IsOptional() @IsBoolean() @Type(() => Boolean)
   verifiedOnly?: boolean;
+
+  // Milestone 2B: the buyer's preferred unit (a name from GET /units/buyer).
+  // When set, results carry `converted` values, and minPrice / maxPrice /
+  // minQty / price sorting are interpreted per THAT unit.
+  @IsOptional() @IsString()
+  displayUnit?: string;
+
+  // Minimum available quantity, in displayUnit (or the seller's unit if none).
+  @IsOptional() @IsNumber() @Type(() => Number) @Min(0)
+  minQty?: number;
 
   // Quality specification filters (rice/paddy listings with riceDetails)
   @IsOptional() @IsNumber() @Type(() => Number) @Min(0)

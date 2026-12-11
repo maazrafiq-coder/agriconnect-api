@@ -40,16 +40,21 @@ export interface S3MulterStorageOptions {
   // "product", "listing" — mirrors the naming each upload path already
   // used under disk storage.
   filenamePrefix: string;
+  // Optional override of the accepted (magic-byte verified) content types.
+  // Defaults to JPEG/PNG/PDF so every existing upload path is unchanged.
+  allowedMimeTypes?: string[];
 }
 
 class S3MulterStorage implements StorageEngine {
   private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly allowed: Set<string>;
 
   constructor(
     config: ConfigService,
     private readonly opts: S3MulterStorageOptions,
   ) {
+    this.allowed = opts.allowedMimeTypes ? new Set(opts.allowedMimeTypes) : ALLOWED_MIME_TYPES;
     this.client = buildS3Client(config);
     this.bucket = config.get<string>('AWS_S3_BUCKET') || 'agriconnect-uploads';
   }
@@ -67,7 +72,7 @@ class S3MulterStorage implements StorageEngine {
         const buffer = Buffer.concat(chunks);
 
         const detected = await fromBuffer(buffer);
-        if (!detected || !ALLOWED_MIME_TYPES.has(detected.mime)) {
+        if (!detected || !this.allowed.has(detected.mime)) {
           cb(
             new Error(
               `File "${file.originalname}" failed content verification. Only genuine JPG, PNG, and PDF files are accepted.`,
@@ -95,6 +100,9 @@ class S3MulterStorage implements StorageEngine {
           // `file.filename` and stores it directly as `s3Key`.
           filename: key,
           size: buffer.length,
+          // The VERIFIED type (from the bytes), not the client's claim, so
+          // services can enforce "images only" without trusting the browser.
+          mimetype: detected.mime,
         });
       } catch (err) {
         cb(err);

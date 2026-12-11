@@ -4,6 +4,9 @@ import { MulterModule } from '@nestjs/platform-express';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { s3MulterStorage } from '../common/storage/s3-multer-storage';
 import { TestingService, TransportService } from './testing.service';
+import { TestingFlowService } from './testing-flow.service';
+import { TestingQuoteService } from './testing-quote.service';
+import { TestingResultsService } from './testing-results.service';
 import { TestingController, TransportController } from './testing.controller';
 import { TransportLifecycleService } from '../transport/transport-lifecycle.service';
 import { TransportInvoiceService } from '../transport/transport-invoice.service';
@@ -26,7 +29,7 @@ import {
   ],
   // order matters: TransportController (static routes) first, then the Phase 3 controllers
   controllers: [TestingController, TransportController, TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController],
-  providers: [TestingService, TransportService, TransportLifecycleService, TransportInvoiceService, TransportDisputeService],
-  exports: [TestingService, TransportService, TransportLifecycleService],
+  providers: [TestingService, TestingFlowService, TestingQuoteService, TestingResultsService, TransportService, TransportLifecycleService, TransportInvoiceService, TransportDisputeService],
+  exports: [TestingService, TestingFlowService, TestingQuoteService, TestingResultsService, TransportService, TransportLifecycleService],
 })
 export class TestingModule {}

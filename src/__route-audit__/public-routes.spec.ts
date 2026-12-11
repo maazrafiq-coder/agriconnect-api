@@ -52,7 +52,7 @@ const EXPECTED_PUBLIC = [
   // signed-token file download (token is the credential)
   'GET /auth/kyc/documents/file/:token', 'GET /review/clarifications/attachments/file/:token',
   // public marketplace browsing
-  'GET /cities', 'GET /units', 'GET /categories', 'GET /products', 'GET /products/seller/:sellerId',
+  'GET /cities', 'GET /units', 'GET /units/buyer', 'GET /units/convert', 'GET /quality/crops', 'GET /quality/crops/:slug/metrics', 'GET /categories', 'GET /products', 'GET /products/stage-options', 'GET /products/seller/:sellerId',
   // OptionalJwtAuthGuard: anonymous allowed, logged-in users get extras
   'GET /products/:id',
   // pre-login step of registration; throttled per identifier (OtpThrottleGuard)

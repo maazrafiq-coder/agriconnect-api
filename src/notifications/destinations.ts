@@ -34,12 +34,12 @@ export interface Destination {
 // Known frontend routes and the tabs each dashboard understands.
 export const ROUTE_TABS: Record<string, string[]> = {
   '/buyer': ['overview', 'saved', 'offers', 'orders', 'messages', 'testing', 'transport', 'warehouse'],
-  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse'],
+  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse', 'testing'],
   '/warehouse': ['browse', 'bookings', 'receipts'],
   '/warehouse-portal': ['overview', 'invoices', 'gateout', 'listing', 'review'],
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
   '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'settings', 'security'],
-  '/testing-portal': [],
+  '/testing-portal': ['requests', 'services', 'review'],
   '/transport-portal': [],
 };
 

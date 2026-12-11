@@ -51,6 +51,13 @@ async function main() {
   }
   console.log(`  ✓ Seeded ${initialCategories.length} categories`);
 
+  // ─── QUALITY CATALOGUE (Milestone 6A) — additive, never overwrites admin edits
+  {
+    const { QualityService } = await import('../src/quality/quality.service');
+    const r = await new QualityService(prisma as any).seedDefaults();
+    console.log(`  ✓ Quality catalogue: +${r.crops} crops, +${r.metrics} metrics, +${r.stages} stages, +${r.links} links`);
+  }
+
   // ─── CITIES ───────────────────────────────────────────────────────────────
   const initialCities = [
     { name: 'Lahore', province: 'Punjab' }, { name: 'Sheikhupura', province: 'Punjab' },
@@ -78,12 +85,15 @@ async function main() {
   const cottonCategory = await prisma.category.findUnique({ where: { slug: 'cotton' } });
 
   const initialUnits = [
-    { name: 'kg', categoryId: null, sortOrder: 1 },
-    { name: 'Tons', categoryId: null, sortOrder: 2 },
-    { name: 'Maunds', categoryId: null, sortOrder: 3 },
-    { name: '40kg bags', categoryId: riceCategory?.id, sortOrder: 4 },
-    { name: '50kg bags', categoryId: riceCategory?.id, sortOrder: 5 },
-    { name: 'Bales', categoryId: cottonCategory?.id, sortOrder: 6 },
+    // Conversion (Milestone 2A): factorToBase = kg in ONE unit. Maund = 40 kg is the
+    // default and is editable by the administrator (Admin > Settings > Units).
+    { name: 'kg', categoryId: null, sortOrder: 1, symbol: 'kg', dimension: 'WEIGHT', isBase: true, factorToBase: 1 },
+    { name: 'Tons', categoryId: null, sortOrder: 2, symbol: 't', dimension: 'WEIGHT', factorToBase: 1000 },
+    { name: 'Maunds', categoryId: null, sortOrder: 3, symbol: 'md', dimension: 'WEIGHT', factorToBase: 40 },
+    { name: '40kg bags', categoryId: riceCategory?.id, sortOrder: 4, dimension: 'WEIGHT', factorToBase: 40 },
+    { name: '50kg bags', categoryId: riceCategory?.id, sortOrder: 5, dimension: 'WEIGHT', factorToBase: 50 },
+    { name: 'Bales', categoryId: cottonCategory?.id, sortOrder: 6 }, // not convertible until an admin sets its weight
+    { name: 'Quintal', categoryId: null, sortOrder: 7, symbol: 'q', dimension: 'WEIGHT', factorToBase: 100 },
   ];
   for (const unit of initialUnits) {
     const existing = await prisma.unit.findFirst({

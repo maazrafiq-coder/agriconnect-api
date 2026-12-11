@@ -23,6 +23,12 @@ export class ProductsController {
     return this.productsService.findAll(query);
   }
 
+  // GET /products/stage-options — public; MUST stay above ':id' (route order)
+  @Get('stage-options')
+  stageOptions(@Query('category') category?: string) {
+    return this.productsService.stageOptions(category);
+  }
+
   // GET /products/my — seller's own listings
   @Get('my')
   @UseGuards(JwtAuthGuard)
@@ -54,8 +60,8 @@ export class ProductsController {
   // admin/moderator can also open their non-live listings)
   @Get(':id')
   @UseGuards(OptionalJwtAuthGuard)
-  findOne(@Param('id') id: string, @CurrentUser() viewer?: { id: string; role: string }) {
-    return this.productsService.findOne(id, viewer);
+  findOne(@Param('id') id: string, @CurrentUser() viewer?: { id: string; role: string }, @Query('displayUnit') displayUnit?: string) {
+    return this.productsService.findOne(id, viewer, displayUnit);
   }
 
   // POST /products — create listing
@@ -114,6 +120,13 @@ export class ProductsController {
   @RequireApproved()
   setPrimaryMedia(@Param('mediaId') mediaId: string, @CurrentUser('id') userId: string) {
     return this.productsService.setPrimaryMedia(mediaId, userId);
+  }
+
+  // DELETE /products/media/:mediaId — remove a photo/document (owner only)
+  @Delete('media/:mediaId')
+  @RequireApproved()
+  removeMedia(@Param('mediaId') mediaId: string, @CurrentUser('id') userId: string) {
+    return this.productsService.removeMedia(mediaId, userId);
   }
 
   // POST /products/:id/save — toggle save

@@ -17,6 +17,7 @@ import { TestingModule } from './testing/testing.module';
 import { HealthModule } from './health/health.module';
 import { CategoriesModule } from './categories/categories.module';
 import { CatalogModule } from './catalog/catalog.module';
+import { QualityModule } from './quality/quality.module';
 import { MediaModule } from './media/media.module';
 import { ReviewModule } from './review/review.module';
 import { NotificationsModule } from './notifications/notifications.module';
@@ -60,6 +61,7 @@ import { envValidationSchema } from './config/env.validation';
     HealthModule,
     CategoriesModule,
     CatalogModule,
+    QualityModule,
     MediaModule,
     ReviewModule,
     NotificationsModule,

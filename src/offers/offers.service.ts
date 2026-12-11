@@ -8,6 +8,7 @@ import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { sellerSafeStatus } from '../testing/testing-status.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { NotificationType, OfferStatus, OfferRoundStatus, OrderStatus, ProductStatus, TransactionType } from '@prisma/client';
@@ -682,6 +683,13 @@ export class OrdersService {
     if (!order) throw new NotFoundException('Order not found');
     if (order.sellerId !== userId && order.buyerId !== userId) throw new ForbiddenException('Access denied');
     const terms = (order as any).paymentTermsSnapshot as PaymentTerms | null;
+    // Milestone 3: the seller must never see laboratory pricing. Testing requests on a shared
+    // order are reduced to an allow-list for the seller (buyer and admin keep the full row).
+    if (order.sellerId === userId && order.buyerId !== userId) {
+      (order as any).testingRequests = ((order as any).testingRequests ?? [])
+        .filter((t: any) => t.status !== 'AWAITING_SELLER' || t.sellerId === userId)
+        .map((t: any) => ({ id: t.id, requestNumber: t.requestNumber, status: sellerSafeStatus(t.status), servicesRequested: t.servicesRequested, scheduledDate: t.scheduledDate, sampleLocation: t.sampleLocation, agency: t.agency ? { name: t.agency.name, city: t.agency.city } : null, createdAt: t.createdAt }));
+    }
     return {
       ...order,
       paymentTermsSummary: describeTerms(terms),

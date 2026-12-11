@@ -8,6 +8,7 @@ import { IsString, IsNumber, IsOptional, IsArray, IsDateString, IsBoolean, IsIn,
 import { StorageService } from '../common/storage/storage.service';
 import { randomUUID } from 'crypto';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
+import { resultsComplete } from './testing-results.service';
 
 import { destination } from '../notifications/destinations';
 export class CreateTestingRequestDto {
@@ -69,7 +70,19 @@ export class UpdateAgencyDto {
 // excluded from every transition below; it's rejected explicitly in
 // updateStatus() with a message pointing at submitReport instead.
 type TestingParty = 'requester' | 'agency';
+// Milestone 3: requests the laboratory must not see or act on yet / any more.
+export const PRE_LAB_STATUSES: TestingStatus[] = ['AWAITING_SELLER' as TestingStatus, 'SELLER_REJECTED' as TestingStatus];
 const TESTING_TRANSITIONS: Record<TestingStatus, { to: TestingStatus; allowedParties: TestingParty[] }[]> = {
+  // Answered only through the seller endpoints (accept / reject) or the buyer's cancel endpoint.
+  AWAITING_SELLER: [],
+  SELLER_REJECTED: [],
+  // Milestone 4A: quotation states are driven only by the quote endpoints (send / approve / reject /
+  // decline / cancel). Legacy requests (no seller step) keep the old REQUESTED -> ASSIGNED shortcut;
+  // for quoted requests updateStatus() refuses it - see QUOTE_FLOW_BLOCKED below.
+  QUOTED: [],
+  LAB_REJECTED: [],
+  QUOTE_REJECTED: [],
+  QUOTE_EXPIRED: [],
   [TestingStatus.REQUESTED]: [
     { to: TestingStatus.ASSIGNED, allowedParties: ['agency'] },
     { to: TestingStatus.CANCELLED, allowedParties: ['requester', 'agency'] },
@@ -94,6 +107,10 @@ export class TestingService {
   constructor(private prisma: PrismaService, private notifications: NotificationsService, private storage: StorageService) {}
 
   // Admin: delist a testing agency without touching the underlying account
+  private async labName(id: string): Promise<string | null> {
+    try { return (await this.prisma.testingAgencyProfile.findUnique({ where: { userId: id } }))?.name ?? null; } catch { return null; }
+  }
+
   async adminSetActive(agencyId: string, isActive: boolean, actorId?: string) {
     const agency = await this.prisma.testingAgencyProfile.findUnique({ where: { id: agencyId } });
     if (!agency) throw new NotFoundException('Testing agency not found');
@@ -167,13 +184,18 @@ export class TestingService {
       throw new BadRequestException(`This agency does not offer: ${invalid.join(', ')}`);
     }
 
-    // Fee scales with number of services requested rather than always
-    // charging the flat basePrice regardless of scope. First service is
-    // charged at basePrice; each additional service adds 35% of basePrice
-    // (reflects marginal lab cost, not full panel cost, per extra test).
-    const basePrice = Number(agency.basePrice);
-    const additionalServices = dto.servicesRequested.length - 1;
-    const fee = basePrice + additionalServices * basePrice * 0.35;
+    // Milestone 5: this direct route no longer prices requests by formula and can no longer be used
+    // to test someone else's listing (that must go through the seller-confirmation flow on the product
+    // page). The lab now sends a quotation, exactly as in the product flow; the fee is set on approval.
+    if (dto.productId) {
+      const product: any = await this.prisma.product.findUnique({ where: { id: dto.productId }, select: { sellerId: true } });
+      if (!product) throw new NotFoundException('Product not found');
+      if (product.sellerId !== requesterId) {
+        throw new BadRequestException("To test another seller's listing, use 'Request lab test' on the product page so the seller can confirm availability");
+      }
+    }
+    const fee = 0;
+    const requestedMetrics = dto.servicesRequested.map((name) => ({ id: name, name, unit: null, valueType: null }));
 
     if (dto.clientRequestId) {
       const replay = await this.prisma.testingRequest.findFirst({
@@ -194,7 +216,8 @@ export class TestingService {
         orderId: dto.orderId,
         servicesRequested: dto.servicesRequested,
         scheduledDate: dto.scheduledDate ? new Date(dto.scheduledDate) : null,
-        fee: Math.round(fee),
+        fee,
+        requestedMetrics,
         sampleLocation: dto.sampleLocation,
         notes: dto.notes,
         status: TestingStatus.REQUESTED,
@@ -237,7 +260,7 @@ export class TestingService {
 
     const [requests, pending, completed] = await Promise.all([
       this.prisma.testingRequest.findMany({
-        where: { agencyId: userId },
+        where: { agencyId: userId, status: { notIn: PRE_LAB_STATUSES } },
         include: { requester: { select: { profile: { select: { fullName: true, city: true } } } } },
         orderBy: { createdAt: 'desc' },
         take: 10,
@@ -260,12 +283,14 @@ export class TestingService {
   }
 
   async getMyRequests(userId: string, role: 'requester' | 'agency') {
-    const where = role === 'requester' ? { requesterId: userId } : { agencyId: userId };
+    const where = role === 'requester' ? { requesterId: userId } : { agencyId: userId, status: { notIn: PRE_LAB_STATUSES } };
     return this.prisma.testingRequest.findMany({
       where,
       include: {
         requester: { select: { profile: { select: { fullName: true, city: true } } } },
         agency: { select: { name: true, city: true, user: { select: { profile: { select: { fullName: true } } } } } },
+        // Milestone 4A: quotations go to the buyer and the quoting laboratory only (this list is never the seller's).
+        quotes: { orderBy: { version: 'desc' } },
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -275,6 +300,7 @@ export class TestingService {
     const request = await this.prisma.testingRequest.findUnique({ where: { id: requestId } });
     if (!request) throw new NotFoundException('Request not found');
     if (request.agencyId !== agencyId) throw new ForbiddenException('Not your request');
+    if (PRE_LAB_STATUSES.includes(request.status)) throw new NotFoundException('Request not found');
     if (request.status === TestingStatus.CANCELLED) {
       throw new BadRequestException('Cannot submit a report for a cancelled request');
     }
@@ -282,7 +308,13 @@ export class TestingService {
       throw new BadRequestException('A report has already been submitted for this request');
     }
 
-    const hasReport = !!(dto.reportUrl?.trim() || request.reportFileKey || (dto.reportData && Object.keys(dto.reportData).length));
+    const quoteFlow = Array.isArray(request.requestedMetrics);
+    if (quoteFlow) {
+      // Milestone 4B: a seller-confirmed request is completed only from the testing stage, with a result for every test.
+      if (request.status !== TestingStatus.IN_PROGRESS) throw new BadRequestException('Mark the request In progress (sample collected and testing started) before submitting the report');
+      if (!resultsComplete(request)) throw new BadRequestException('Enter a result for every requested test before submitting the report');
+    }
+    const hasReport = quoteFlow || !!(dto.reportUrl?.trim() || request.reportFileKey || (dto.reportData && Object.keys(dto.reportData).length));
     if (!hasReport) {
       throw new BadRequestException('Attach the report file (or enter the results) before submitting');
     }
@@ -296,6 +328,14 @@ export class TestingService {
         completedAt: new Date(),
       },
     });
+    try {
+      await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: 'COMPLETED', actorId: agencyId, actorRole: 'LAB', actorName: await this.labName(agencyId), comment: 'Report submitted' } });
+    } catch { /* history is best effort */ }
+    try { await recordAudit(this.prisma, agencyId, 'TESTING_REPORT_SUBMITTED', 'TestingRequest', requestId, {}); } catch { /* best effort */ }
+    // Milestone 4B: tell the seller only when the buyer opted in to share.
+    if (request.sellerId && request.shareResultsWithSeller) {
+      await this.notifications.notify({ userId: request.sellerId, type: NotificationType.TESTING_UPDATE, title: 'Test results shared with you', body: 'The quality test on your product is complete and the buyer shared the results with you.', data: destination('/seller', { tab: 'testing', entityType: 'testing', entityId: requestId }) });
+    }
     await this.notifications.notify({
       userId: request.requesterId,
       type: NotificationType.TESTING_UPDATE,
@@ -314,6 +354,7 @@ export class TestingService {
     const request = await this.prisma.testingRequest.findUnique({ where: { id: requestId } });
     if (!request) throw new NotFoundException('Request not found');
     if (request.agencyId !== agencyId) throw new ForbiddenException('Not your request');
+    if (PRE_LAB_STATUSES.includes(request.status)) throw new NotFoundException('Request not found');
     if (request.status === TestingStatus.CANCELLED) {
       throw new BadRequestException('This request was cancelled');
     }
@@ -326,13 +367,16 @@ export class TestingService {
       where: { id: requestId },
       data: { reportFileKey: file.filename, reportFileName: file.originalname || 'report' },
     });
+    try { await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: request.status, actorId: agencyId, actorRole: 'LAB', actorName: await this.labName(agencyId), comment: `Report file attached (${file.originalname || 'report'})` } }); } catch { /* best effort */ }
     return { message: 'File attached. Submit the report to finish.', fileName: file.originalname || 'report' };
   }
 
   async getReportFile(requestId: string, userId: string, role: string) {
     const request = await this.prisma.testingRequest.findUnique({ where: { id: requestId } });
     if (!request) throw new NotFoundException('Request not found');
-    const allowed = request.requesterId === userId || request.agencyId === userId || role === 'ADMIN' || role === 'MODERATOR';
+    // Milestone 4B: the seller may download the report only after the buyer opted in and it is completed.
+    const sellerOk = request.sellerId === userId && request.shareResultsWithSeller && request.status === TestingStatus.COMPLETED;
+    const allowed = request.requesterId === userId || request.agencyId === userId || sellerOk || role === 'ADMIN' || role === 'MODERATOR';
     // Same 404 as "no file", so request ids can't be probed.
     if (!allowed || !request.reportFileKey) throw new NotFoundException('No report file found');
     // A requester only sees the file once the agency has submitted the report.
@@ -343,13 +387,14 @@ export class TestingService {
     return { url, fileName: request.reportFileName || 'report' };
   }
 
-  async updateStatus(requestId: string, userId: string, status: TestingStatus) {
+  async updateStatus(requestId: string, userId: string, status: TestingStatus, note?: string) {
     const request = await this.prisma.testingRequest.findUnique({ where: { id: requestId } });
     if (!request) throw new NotFoundException('Request not found');
 
     const party: TestingParty | null =
       request.agencyId === userId ? 'agency' : request.requesterId === userId ? 'requester' : null;
     if (!party) throw new ForbiddenException('Access denied');
+    if (party === 'agency' && PRE_LAB_STATUSES.includes(request.status)) throw new NotFoundException('Request not found');
 
     if (status === TestingStatus.COMPLETED) {
       throw new BadRequestException(
@@ -357,6 +402,15 @@ export class TestingService {
       );
     }
 
+    // Milestone 4A: a request that came through the seller step is quoted, not assigned by hand.
+    const quoted = Array.isArray(request.requestedMetrics);
+    if (quoted && request.status === TestingStatus.REQUESTED && (status === TestingStatus.ASSIGNED || (party === 'agency' && status === TestingStatus.CANCELLED))) {
+      throw new BadRequestException(
+        status === TestingStatus.ASSIGNED
+          ? 'Send a quotation first - the request is assigned once the buyer approves it'
+          : 'Decline the request (with a reason) instead of cancelling it',
+      );
+    }
     const transition = TESTING_TRANSITIONS[request.status]?.find((t) => t.to === status);
     if (!transition) {
       throw new BadRequestException(`Testing request cannot move from ${request.status} to ${status}`);
@@ -368,6 +422,10 @@ export class TestingService {
     }
 
     const updated = await this.prisma.testingRequest.update({ where: { id: requestId }, data: { status } });
+    // Milestone 3: append-only trail (best effort: a history hiccup must not undo the transition)
+    try {
+      await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: status, actorId: userId, actorRole: party === 'agency' ? 'LAB' : 'BUYER', actorName: party === 'agency' ? await this.labName(userId) : null, comment: note?.trim() || null } });
+    } catch { /* ignore */ }
     const other = party === 'agency' ? request.requesterId : request.agencyId;
     if (other) {
       await this.notifications.notify({

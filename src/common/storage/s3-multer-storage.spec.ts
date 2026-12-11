@@ -115,4 +115,23 @@ describe('s3MulterStorage', () => {
       done();
     });
   });
+
+  // Milestone 1
+  it('reports the VERIFIED mime type (from the bytes) back to the caller', (done) => {
+    const engine = s3MulterStorage(config, { folder: 'products', filenamePrefix: 'product' });
+    (engine as any)._handleFile({}, makeFile('x.jpg', REAL_JPEG_BYTES), (err: any, info: any) => {
+      expect(err).toBeFalsy();
+      expect(info.mimetype).toBe('image/jpeg');
+      done();
+    });
+  });
+
+  it('honours a per-instance allowedMimeTypes (PNG-only rejects a JPEG, nothing uploaded)', (done) => {
+    const engine = s3MulterStorage(config, { folder: 'products', filenamePrefix: 'product', allowedMimeTypes: ['image/png'] });
+    (engine as any)._handleFile({}, makeFile('x.jpg', REAL_JPEG_BYTES), (err: any) => {
+      expect(err).toBeTruthy();
+      expect(sendMock).not.toHaveBeenCalled();
+      done();
+    });
+  });
 });
