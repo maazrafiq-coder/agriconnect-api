@@ -14,6 +14,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { withBookingReference, withBookingReferences, formatBookingReference } from '../common/utils/booking-reference.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { renderPdfDocument, PdfLineItem } from '../common/pdf/pdf.util';
+import { isOrderParty, logisticsBlockReason, counterpartyOf, LIVE_BOOKING_STATUSES } from '../offers/order-logistics.util';
 
 import { destination } from '../notifications/destinations';
 // Booking statuses that reserve warehouse capacity — a REQUESTED booking
@@ -113,6 +114,8 @@ export class BookStorageDto {
   @IsNumber() @Min(1) durationDays: number;
   @IsOptional() @IsBoolean() includeInsurance?: boolean;
   @IsOptional() @IsString() notes?: string;
+  // Milestone 4: the order this booking is for (optional; direct bookings work exactly as before).
+  @IsOptional() @IsString() orderId?: string;
 }
 
 export class WarehouseQueryDto {
@@ -372,6 +375,23 @@ export class WarehouseService {
     if (!warehouse) throw new NotFoundException('Warehouse not found');
     if (!warehouse.isActive) throw new BadRequestException('Warehouse is not accepting bookings');
 
+    // Milestone 4: a booking requested from an order is tied to that order. Only the order's own
+    // parties may do this, only while the order is open, and an order holds one live booking.
+    let linkedOrder: { id: string; buyerId: string; sellerId: string } | null = null;
+    if (dto.orderId) {
+      const order: any = await this.prisma.order.findUnique({ where: { id: dto.orderId }, select: { id: true, buyerId: true, sellerId: true, status: true } });
+      // Same answer for "no such order" and "not yours", so order ids cannot be probed.
+      if (!order || !isOrderParty(order, depositorId)) throw new NotFoundException('Order not found');
+      const blocked = logisticsBlockReason(order, 'WAREHOUSE');
+      if (blocked) throw new BadRequestException(blocked);
+      const existing = await this.prisma.storageBooking.findFirst({
+        where: { orderId: dto.orderId, status: { in: LIVE_BOOKING_STATUSES as BookingStatus[] } },
+        select: { id: true },
+      });
+      if (existing) throw new BadRequestException('This order already has a warehouse booking. Cancel it first if you need a different warehouse.');
+      linkedOrder = order;
+    }
+
     // Check commodity accepted
     if (!warehouse.commoditiesAccepted.includes(dto.commodity)) {
       throw new BadRequestException(`This warehouse does not accept ${dto.commodity}`);
@@ -407,7 +427,9 @@ export class WarehouseService {
     // Capacity check + insert run in ONE transaction, with the warehouse row
     // locked, so two simultaneous requests can't both pass the check and
     // oversell the warehouse.
-    const booking = await this.prisma.$transaction(async (tx) => {
+    let booking: any;
+    try {
+    booking = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM warehouse_profiles WHERE id = ${dto.warehouseId} FOR UPDATE`;
       const activeBookings = await tx.storageBooking.aggregate({
         where: { warehouseId: dto.warehouseId, status: { in: CAPACITY_HELD_STATUSES } },
@@ -434,6 +456,7 @@ export class WarehouseService {
         totalCost,
         includeInsurance: dto.includeInsurance || false,
         notes: dto.notes,
+        orderId: linkedOrder?.id ?? null,
         status: BookingStatus.REQUESTED,
       },
       include: {
@@ -441,6 +464,26 @@ export class WarehouseService {
       },
     });
     });
+    } catch (err: any) {
+      // Two simultaneous requests for the same order: the partial unique index lets only one through.
+      if (err?.code === 'P2002' && linkedOrder) throw new BadRequestException('This order already has a warehouse booking.');
+      throw err;
+    }
+
+    // The other party on the order should know a warehouse was requested for it.
+    if (linkedOrder) {
+      const other = counterpartyOf(linkedOrder, depositorId);
+      if (other) {
+        await this.notifications.notify({
+          userId: other,
+          type: NotificationType.WAREHOUSE_UPDATE,
+          title: 'Warehouse requested for your order',
+          body: `${withBookingReference(booking).bookingReference}: ${dto.quantityTons} tons of ${dto.commodity} at ${booking.warehouse.name}. Waiting for the warehouse to respond.`,
+          data: destination(other === linkedOrder.sellerId ? '/seller' : '/buyer', { tab: 'orders', entityType: 'order', entityId: linkedOrder.id }),
+        });
+      }
+      await recordAudit(this.prisma, depositorId, 'order_warehouse_requested', 'order', linkedOrder.id, { bookingId: booking.id, warehouseId: dto.warehouseId });
+    }
 
     // Tell the warehouse operator a request is waiting — previously they
     // only found out by opening their dashboard.

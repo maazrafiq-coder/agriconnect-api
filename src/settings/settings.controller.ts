@@ -16,17 +16,24 @@ export class SettingsController {
   // GET /settings/admin — current fee + all commodity prices
   @Get()
   async getAll() {
-    const [platformFeePct, commodityPrices] = await Promise.all([
+    const [platformFeePct, commodityPrices, orderAcceptanceRequired] = await Promise.all([
       this.settings.getPlatformFeePct(),
       this.settings.listCommodityPrices(),
+      this.settings.getOrderAcceptanceRequired(),
     ]);
-    return { platformFeePct, commodityPrices };
+    return { platformFeePct, commodityPrices, orderAcceptanceRequired };
   }
 
   // PUT /settings/admin/platform-fee  { platformFeePct }
   @Put('platform-fee')
   setFee(@CurrentUser('id') adminId: string, @Body('platformFeePct') pct: number) {
     return this.settings.setPlatformFeePct(Number(pct), adminId);
+  }
+
+  // PUT /settings/admin/order-acceptance  { required: boolean } - feature flag for the seller-acceptance step
+  @Put('order-acceptance')
+  setOrderAcceptance(@CurrentUser('id') adminId: string, @Body('required') required: boolean) {
+    return this.settings.setOrderAcceptanceRequired(required, adminId);
   }
 
   // PUT /settings/admin/commodity-prices  { commodity, pricePerTon }

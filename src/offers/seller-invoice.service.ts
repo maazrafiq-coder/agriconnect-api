@@ -10,7 +10,7 @@
 //  * Due dates follow the order's immutable terms snapshot; they are recomputed
 //    live from the order history (credit starts at delivery acknowledgement, D3).
 import {
-  Injectable, NotFoundException, ForbiddenException, BadRequestException,
+  Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { NotificationType, OrderStatus, PaymentStatus } from '@prisma/client';
@@ -21,8 +21,9 @@ import { destination } from '../notifications/destinations';
 import { recordAudit } from '../common/utils/audit.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { renderPdfDocument, PdfLineItem } from '../common/pdf/pdf.util';
+import { buildInvoiceDraft, invoicePreviewToken } from './invoice-draft.util';
 import {
-  IsString, IsOptional, MinLength, MaxLength,
+  IsString, IsOptional, IsBoolean, MinLength, MaxLength,
 } from 'class-validator';
 import {
   PaymentTerms,
@@ -40,6 +41,16 @@ export class SubmitPaymentDto {
 
   @IsOptional() @IsString() @MaxLength(500)
   note?: string;
+}
+
+export class IssueInvoiceDto {
+  // The seller has looked at the preview and explicitly confirms issuing it.
+  @IsBoolean()
+  confirm: boolean;
+
+  // Fingerprint returned by the preview; if the order changed since, nothing is issued.
+  @IsOptional() @IsString() @MaxLength(64)
+  previewToken?: string;
 }
 
 export class ReasonDto {
@@ -65,7 +76,7 @@ export class SellerInvoiceService {
   }
 
   // ─── ISSUE ────────────────────────────────────────────────────────────────
-  async issue(sellerId: string, orderId: string, opts: { replacesId?: string } = {}) {
+  async issue(sellerId: string, orderId: string, opts: { replacesId?: string; previewToken?: string } = {}) {
     await this.assertApproved(sellerId);
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${orderId} FOR UPDATE`;
@@ -88,25 +99,23 @@ export class SellerInvoiceService {
         version = prev.version + 1;
       }
 
-      const rawSnapshot = order.paymentTermsSnapshot;
-const snapshot: PaymentTerms | null =
-  rawSnapshot == null ? null : normalizePaymentTerms(rawSnapshot);
       const issuedAt = new Date();
-      const total = Number(order.totalAmount);
-      const unitPrice = Number(order.unitPrice ?? (order.quantity ? total / order.quantity : 0));
-      const quantity = order.quantity ?? order.offer.quantity;
-      const schedule = computeSchedule(snapshot, total, contextFromOrder(order as any, issuedAt));
+      const draft = buildInvoiceDraft(order as any, issuedAt);
+      // Preview/confirm: the seller confirmed what they were shown, so refuse if the order moved since.
+      if (opts.previewToken && opts.previewToken !== invoicePreviewToken(orderId, draft, version)) {
+        throw new ConflictException('This order changed after you previewed the invoice. Please preview it again before issuing.');
+      }
 
       const row = await tx.sellerInvoice.create({
         data: {
           invoiceNumber: `TMP-${randomUUID()}`,
           orderId, sellerId, buyerId: order.buyerId, version, replacesId: opts.replacesId ?? null,
-          orderAmount: total, unitPrice, quantity,
-          itemDescription: `${order.offer.product.name} - ${quantity} ${order.offer.product.unit} @ ${money(unitPrice)}`,
-          platformFeePct: order.platformFeePct, platformFee: order.platformFee, sellerNet: order.netSellerAmount,
-          paymentTermsSnapshot: snapshot as any,
-          schedule: schedule as any,
-          dueDate: finalDueDate(schedule),
+          orderAmount: draft.orderAmount, unitPrice: draft.unitPrice, quantity: draft.quantity,
+          itemDescription: draft.itemDescription,
+          platformFeePct: draft.platformFeePct, platformFee: draft.platformFee, sellerNet: draft.sellerNet,
+          paymentTermsSnapshot: draft.paymentTermsSnapshot as any,
+          schedule: draft.schedule as any,
+          dueDate: draft.dueDate,
           issuedAt,
         },
       });
@@ -128,6 +137,43 @@ const snapshot: PaymentTerms | null =
       orderId, invoiceNumber: created.invoiceNumber, version: created.version, replacesId: opts.replacesId,
     });
     return this.get(created.id, sellerId, 'SELLER');
+  }
+
+  // ─── PREVIEW (Milestone 3A) ───────────────────────────────────────────────
+  // Computes the invoice the seller is about to issue without storing anything. Same checks as issue().
+  async preview(sellerId: string, orderId: string, opts: { replacesId?: string } = {}) {
+    const order = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: {
+        offer: { include: { product: { select: { name: true, unit: true } } } }, statusHistory: true,
+        seller: { select: { profile: { select: { fullName: true, businessName: true, city: true } } } },
+        buyer: { select: { profile: { select: { fullName: true, businessName: true, city: true } } } },
+      },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.sellerId !== sellerId) throw new ForbiddenException('Only the seller of this order can invoice it');
+    if (!ISSUABLE.includes(order.status)) throw new BadRequestException(`An invoice cannot be issued for an order that is ${order.status.toLowerCase().replace('_', ' ')}.`);
+    const live = await this.prisma.sellerInvoice.findFirst({ where: { orderId, status: { not: 'VOID' } }, select: { invoiceNumber: true } });
+    if (live) throw new BadRequestException(`This order already has an active invoice (${live.invoiceNumber}). Void it first if it needs to be replaced.`);
+    let version = 1;
+    if (opts.replacesId) {
+      const prev = await this.prisma.sellerInvoice.findUnique({ where: { id: opts.replacesId } });
+      if (prev && prev.orderId === orderId) version = prev.version + 1;
+    } else {
+      const last = await this.prisma.sellerInvoice.findFirst({ where: { orderId }, orderBy: { version: 'desc' }, select: { version: true } });
+      if (last) version = last.version + 1;
+    }
+    const draft = buildInvoiceDraft(order as any, new Date());
+    const sp = (order as any).seller?.profile; const bp = (order as any).buyer?.profile;
+    return {
+      orderId, orderNumber: (order as any).orderNumber ?? null, version,
+      sellerName: sp?.businessName || sp?.fullName, buyerName: bp?.businessName || bp?.fullName,
+      itemDescription: draft.itemDescription, quantity: draft.quantity, unit: order.offer.product.unit, unitPrice: draft.unitPrice,
+      orderAmount: draft.orderAmount, termsSummary: describeTerms(draft.paymentTermsSnapshot as any), schedule: draft.schedule, dueDate: draft.dueDate,
+      // seller-side only (this endpoint is seller-only): what the platform keeps and what the seller nets
+      sellerSettlement: { platformFeePct: Number(draft.platformFeePct), platformFee: Number(draft.platformFee), sellerNet: Number(draft.sellerNet) },
+      previewToken: invoicePreviewToken(orderId, draft, version),
+    };
   }
 
   // Void the current invoice and issue a corrected one (new number, version+1).

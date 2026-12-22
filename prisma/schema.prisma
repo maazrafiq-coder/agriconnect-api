@@ -896,6 +896,13 @@ model Order {
   termsAcceptedAt      DateTime?
   termsAcceptedById    String?
   acceptedRoundId      String?
+  // Milestone 3A: human-readable number (ORD-YYYY-nnnnnn) and the seller-acceptance step.
+  orderSeq             Int       @unique @default(autoincrement())
+  orderNumber          String?   @unique
+  buyerConfirmedAt     DateTime?
+  sellerAcceptedAt     DateTime?
+  sellerDeclinedAt     DateTime?
+  sellerDeclineReason  String?
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @updatedAt
 
@@ -905,6 +912,7 @@ model Order {
   buyer              User                @relation("BuyerOrders", fields: [buyerId], references: [id])
   payments           Payment[]
   transportRequest   TransportRequest?
+  storageBookings    StorageBooking[]
   testingRequests    TestingRequest[]
   statusHistory      OrderStatusHistory[]
   ratings            Rating[]
@@ -962,12 +970,36 @@ model SellerInvoice {
   order  Order @relation(fields: [orderId], references: [id])
   seller User  @relation("SellerInvoiceSeller", fields: [sellerId], references: [id])
   buyer  User  @relation("SellerInvoiceBuyer", fields: [buyerId], references: [id])
+  evidence InvoicePaymentEvidence[]
 
   @@index([orderId])
   @@index([sellerId, status])
   @@index([buyerId, status])
   // SQL migration also adds: UNIQUE (orderId) WHERE status <> 'VOID'
   @@map("seller_invoices")
+}
+
+// Milestone 3B: proof of payment the buyer attaches to an invoice (screenshot, receipt, PDF).
+// Files live in the private bucket and are only ever served through short-lived signed links.
+// Removing evidence is soft (removedAt) so the payment record stays intact for audit.
+model InvoicePaymentEvidence {
+  id           String    @id @default(uuid())
+  invoiceId    String
+  orderId      String
+  uploadedById String
+  s3Key        String
+  fileName     String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime  @default(now())
+  removedAt    DateTime?
+  removedById  String?
+
+  invoice SellerInvoice @relation(fields: [invoiceId], references: [id])
+
+  @@index([invoiceId])
+  @@index([orderId])
+  @@map("invoice_payment_evidence")
 }
 
 model OrderStatusHistory {
@@ -1077,6 +1109,9 @@ model StorageBooking {
   bookingSeq       Int           @unique @default(autoincrement())
   warehouseId      String   // FK → WarehouseProfile.id
   depositorId      String   // FK → User.id (the person storing goods)
+  // Milestone 4: set when the booking was requested from an order (nullable: direct bookings stay as they are).
+  // The SQL migration also adds a partial UNIQUE index so one order holds at most one live booking.
+  orderId          String?
   commodity        String
   variety          String?
   quantityTons     Float
@@ -1106,6 +1141,7 @@ model StorageBooking {
 
   warehouse        WarehouseProfile @relation(fields: [warehouseId], references: [id])
   depositor        User             @relation(fields: [depositorId], references: [id])
+  order            Order?           @relation(fields: [orderId], references: [id])
   receipt          WarehouseReceipt?
   invoice          WarehouseInvoice?
   goodsReceiptNote GoodsReceiptNote?
@@ -1116,6 +1152,7 @@ model StorageBooking {
   @@index([depositorId])
   @@index([status])
   @@index([warehouseId, status])
+  @@index([orderId])
   @@map("storage_bookings")
 }
 
@@ -1922,4 +1959,55 @@ model CommodityPrice {
   updatedAt   DateTime @updatedAt
 
   @@map("commodity_prices")
+}
+
+// ─── WEBSITE CMS (Milestone 6) ────────────────────────────────────────────────
+// Editable website text with draft / published states and an append-only revision history.
+// A page row is created the first time an admin saves a draft. Revisions are never edited or deleted:
+// saving creates a new DRAFT revision, publishing flips one revision to PUBLISHED (the previous one becomes
+// SUPERSEDED), restoring copies an old revision into a new DRAFT. The public API reads only publishedRevisionId.
+// The SQL migration also adds partial unique indexes: at most one PUBLISHED and one DRAFT revision per page.
+enum CmsRevisionStatus {
+  DRAFT
+  PUBLISHED
+  SUPERSEDED
+}
+
+model CmsPage {
+  id                  String   @id @default(uuid())
+  key                 String   @unique   // a key from the registry in src/cms/cms-registry.ts
+  title               String
+  route               String
+  draftRevisionId     String?  @unique
+  publishedRevisionId String?  @unique
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  revisions         CmsRevision[] @relation("CmsPageRevisions")
+  draftRevision     CmsRevision?  @relation("CmsPageDraft", fields: [draftRevisionId], references: [id])
+  publishedRevision CmsRevision?  @relation("CmsPagePublished", fields: [publishedRevisionId], references: [id])
+
+  @@map("cms_pages")
+}
+
+model CmsRevision {
+  id             String            @id @default(uuid())
+  pageId         String
+  version        Int
+  content        Json              // flat map { "hero.title": "..." }, plain text only, validated against the registry
+  status         CmsRevisionStatus
+  note           String?
+  createdById    String            // admin user id (no FK, like order_status_history: history outlives accounts)
+  createdAt      DateTime          @default(now())
+  publishedById  String?
+  publishedAt    DateTime?
+  restoredFromId String?
+
+  page        CmsPage  @relation("CmsPageRevisions", fields: [pageId], references: [id], onDelete: Cascade)
+  draftOf     CmsPage? @relation("CmsPageDraft")
+  publishedOf CmsPage? @relation("CmsPagePublished")
+
+  @@unique([pageId, version])
+  @@index([pageId, status])
+  @@map("cms_revisions")
 }

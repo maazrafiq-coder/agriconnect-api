@@ -8,15 +8,36 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { recordAudit } from '../common/utils/audit.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { parseAcceptanceFlag } from '../offers/order-acceptance.util';
 
 export const DEFAULT_PLATFORM_FEE_PCT = 1.5;
 const FEE_KEY = 'platform_fee_pct';
+const ACCEPTANCE_KEY = 'order_acceptance_required';
 
 export const normaliseCommodity = (name: string) => String(name ?? '').trim().toLowerCase();
 
 @Injectable()
 export class SettingsService {
   constructor(private prisma: PrismaService) {}
+
+  // ─── ORDER ACCEPTANCE (Milestone 3A feature flag) ────────────────────────
+  // OFF (default): an accepted offer creates a CONFIRMED order, exactly as before.
+  // ON: it creates a PENDING order that the seller must accept (or decline).
+  async getOrderAcceptanceRequired(): Promise<boolean> {
+    const row = await this.prisma.platformSetting.findUnique({ where: { key: ACCEPTANCE_KEY } });
+    return parseAcceptanceFlag(row?.value);
+  }
+
+  async setOrderAcceptanceRequired(required: boolean, adminId: string) {
+    if (typeof required !== 'boolean') throw new BadRequestException('required must be true or false');
+    await this.prisma.platformSetting.upsert({
+      where: { key: ACCEPTANCE_KEY },
+      create: { key: ACCEPTANCE_KEY, value: String(required), updatedById: adminId },
+      update: { value: String(required), updatedById: adminId },
+    });
+    await recordAudit(this.prisma, adminId, 'order_acceptance_flag_changed', 'setting', ACCEPTANCE_KEY, { required });
+    return { orderAcceptanceRequired: required };
+  }
 
   // ─── PLATFORM FEE ────────────────────────────────────────────────────────
   async getPlatformFeePct(): Promise<number> {

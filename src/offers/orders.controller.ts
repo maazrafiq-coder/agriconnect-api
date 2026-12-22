@@ -1,4 +1,5 @@
-import { Controller, Get, Patch, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { Controller, Get, Patch, Post, Param, Body, Query, UseGuards } from '@nestjs/common';
+import { ReasonDto } from './seller-invoice.service';
 import { OrdersService } from './offers.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RequireApproved } from '../common/guards/approved-user.guard';
@@ -42,6 +43,13 @@ export class OrdersController {
     return this.ordersService.getAdminOrders(status, +page, Math.min(Math.max(+limit || 20, 1), 200));
   }
 
+  // GET /orders/:id/activity - chronological activity trail (buyer, seller, staff)
+  @Get(':id/activity')
+  @UseGuards(JwtAuthGuard)
+  activity(@Param('id') id: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) {
+    return this.ordersService.activity(id, userId, role);
+  }
+
   // GET /orders/:id
   @Get(':id')
   @UseGuards(JwtAuthGuard)
@@ -59,6 +67,20 @@ export class OrdersController {
     @Body('note') note?: string,
   ) {
     return this.ordersService.updateStatus(id, userId, status, note);
+  }
+
+  // POST /orders/:id/accept - the seller accepts an order that is awaiting acceptance (idempotent)
+  @Post(':id/accept')
+  @RequireApproved()
+  accept(@Param('id') id: string, @CurrentUser('id') userId: string) {
+    return this.ordersService.accept(id, userId);
+  }
+
+  // POST /orders/:id/decline  { reason } - the seller declines it; the quantity goes back on the listing
+  @Post(':id/decline')
+  @RequireApproved()
+  decline(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: ReasonDto) {
+    return this.ordersService.decline(id, userId, dto.reason);
   }
 
   // PATCH /orders/admin/:id/resolve-dispute

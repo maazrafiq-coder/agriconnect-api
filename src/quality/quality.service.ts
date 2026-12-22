@@ -63,7 +63,7 @@ export class QualityService {
     const dup = await this.prisma.crop.findFirst({ where: { OR: [{ slug }, { name: { equals: name, mode: 'insensitive' } }] } });
     if (dup) throw new ConflictException(`"${dup.name}" already exists`);
     const created = await this.prisma.crop.create({
-      data: { name, slug, cropGroup: clean(dto.cropGroup)!.toUpperCase().replace(/\s+/g, '_'), categorySlug: clean(dto.categorySlug) ?? null, sortOrder: dto.sortOrder ?? 0 },
+      data: { name, slug, cropGroup: clean(dto.cropGroup)!.toUpperCase().replace(/\s+/g, '_'), categorySlug: clean(dto.categorySlug)?.toLowerCase() ?? null, sortOrder: dto.sortOrder ?? 0 },
     });
     await recordAudit(this.prisma, actorId, 'CROP_CREATED', 'Crop', created.id, { name });
     return created;
@@ -80,7 +80,7 @@ export class QualityService {
       data.name = name; // slug stays stable so links and stored references keep working
     }
     if (dto.cropGroup !== undefined) data.cropGroup = clean(dto.cropGroup)!.toUpperCase().replace(/\s+/g, '_');
-    if (dto.categorySlug !== undefined) data.categorySlug = clean(dto.categorySlug) ?? null;
+    if (dto.categorySlug !== undefined) data.categorySlug = clean(dto.categorySlug)?.toLowerCase() ?? null;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
     if (dto.sortOrder !== undefined) data.sortOrder = dto.sortOrder;
     const updated = await this.prisma.crop.update({ where: { id }, data });

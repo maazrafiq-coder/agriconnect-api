@@ -1,5 +1,7 @@
-import { Controller, Get, Post, Param, Body, UseGuards } from '@nestjs/common';
-import { SellerInvoiceService, SubmitPaymentDto, ReasonDto } from './seller-invoice.service';
+import { Controller, Get, Post, Delete, Param, Body, UseGuards, UseInterceptors, UploadedFiles, BadRequestException } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { InvoiceEvidenceService } from './invoice-evidence.service';
+import { SellerInvoiceService, SubmitPaymentDto, ReasonDto, IssueInvoiceDto } from './seller-invoice.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RequireApproved } from '../common/guards/approved-user.guard';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -8,7 +10,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 // are declared BEFORE ':id' so they are never captured as an id.
 @Controller('invoices')
 export class SellerInvoicesController {
-  constructor(private readonly invoices: SellerInvoiceService) {}
+  constructor(private readonly invoices: SellerInvoiceService, private readonly evidence: InvoiceEvidenceService) {}
 
   @Get('my')
   @UseGuards(JwtAuthGuard)
@@ -28,11 +30,19 @@ export class SellerInvoicesController {
     return this.invoices.forOrder(orderId, userId, role);
   }
 
-  // POST /invoices/order/:orderId - seller issues the invoice for an order
+  // GET /invoices/order/:orderId/preview - what the invoice will look like (nothing is stored). Seller only.
+  @Get('order/:orderId/preview')
+  @RequireApproved()
+  preview(@Param('orderId') orderId: string, @CurrentUser('id') userId: string) {
+    return this.invoices.preview(userId, orderId);
+  }
+
+  // POST /invoices/order/:orderId  { confirm: true, previewToken } - seller issues the invoice after previewing it
   @Post('order/:orderId')
   @RequireApproved()
-  issue(@Param('orderId') orderId: string, @CurrentUser('id') userId: string) {
-    return this.invoices.issue(userId, orderId);
+  issue(@Param('orderId') orderId: string, @CurrentUser('id') userId: string, @Body() dto: IssueInvoiceDto) {
+    if (dto?.confirm !== true) throw new BadRequestException('Review the invoice preview and confirm it before issuing.');
+    return this.invoices.issue(userId, orderId, { previewToken: dto.previewToken });
   }
 
   @Get(':id')
@@ -45,6 +55,32 @@ export class SellerInvoicesController {
   @RequireApproved()
   submitPayment(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SubmitPaymentDto) {
     return this.invoices.submitPayment(id, userId, dto);
+  }
+
+  // Proof of payment (Milestone 3B). Buyer uploads; buyer, seller (after submission) and admin view via signed links.
+  @Post(':id/evidence')
+  @RequireApproved()
+  @UseInterceptors(FilesInterceptor('files', 5))
+  uploadEvidence(@Param('id') id: string, @CurrentUser('id') userId: string, @UploadedFiles() files: any[]) {
+    return this.evidence.upload(id, userId, files);
+  }
+
+  @Get(':id/evidence')
+  @UseGuards(JwtAuthGuard)
+  listEvidence(@Param('id') id: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) {
+    return this.evidence.list(id, userId, role);
+  }
+
+  @Get(':id/evidence/:evidenceId/url')
+  @UseGuards(JwtAuthGuard)
+  evidenceUrl(@Param('id') id: string, @Param('evidenceId') evidenceId: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) {
+    return this.evidence.url(id, evidenceId, userId, role);
+  }
+
+  @Delete(':id/evidence/:evidenceId')
+  @RequireApproved()
+  removeEvidence(@Param('id') id: string, @Param('evidenceId') evidenceId: string, @CurrentUser('id') userId: string) {
+    return this.evidence.remove(id, evidenceId, userId);
   }
 
   @Post(':id/confirm-payment')

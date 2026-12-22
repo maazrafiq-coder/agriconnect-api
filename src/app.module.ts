@@ -24,6 +24,7 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { StatsModule } from './stats/stats.module';
 import { AuditModule } from './audit/audit.module';
 import { AdminReviewModule } from './admin-review/admin-review.module';
+import { CmsModule } from './cms/cms.module';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { envValidationSchema } from './config/env.validation';
 
@@ -66,6 +67,7 @@ import { envValidationSchema } from './config/env.validation';
     ReviewModule,
     NotificationsModule,
     AdminReviewModule,
+    CmsModule,
     AuditModule,
     StatsModule,
   ],

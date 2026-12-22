@@ -61,6 +61,8 @@ const EXPECTED_PUBLIC = [
   'GET /warehouse/:id/quote',
   'GET /users/:id', 'GET /media/:entityType/:entityId',
   'GET /warehouse', 'GET /warehouse/:id', 'GET /public/stats',
+  // published website text (Milestone 6): read-only, published revisions only, cached for a minute
+  'GET /public/cms/bundle', 'GET /public/cms/pages/:key',
   'GET /testing/agencies', 'GET /transport/providers',
   // shipment tracking by unguessable id
   'GET /transport/track/:id',

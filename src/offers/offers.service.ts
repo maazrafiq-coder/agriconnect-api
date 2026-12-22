@@ -11,10 +11,15 @@ import { randomUUID } from 'crypto';
 import { sellerSafeStatus } from '../testing/testing-status.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import { decideAcceptance, initialOrderStatus } from './order-acceptance.util';
+import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { NotificationType, OfferStatus, OfferRoundStatus, OrderStatus, ProductStatus, TransactionType } from '@prisma/client';
 import { recordAudit } from '../common/utils/audit.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { destination } from '../notifications/destinations';
+import { LIVE_BOOKING_STATUSES } from './order-logistics.util';
+import { withBookingReference } from '../common/utils/booking-reference.util';
+import { buildOrderActivity, Viewer } from './order-activity.util';
 import {
   IsString, IsNumber, IsOptional, IsPositive, IsBoolean, IsObject, MaxLength, Matches,
 } from 'class-validator';
@@ -359,6 +364,8 @@ export class OffersService {
 
     const sellerId = pre.product.sellerId;
     const platformFeePct = await this.settings.getPlatformFeePct();
+    // Feature flag (default OFF): when ON the order waits for the seller's acceptance. Unreadable = OFF.
+    const acceptanceRequired = await Promise.resolve(this.settings.getOrderAcceptanceRequired?.()).then(Boolean).catch(() => false);
     const round2 = OffersService.round2;
 
     const result = await this.prisma.$transaction(async (tx) => {
@@ -426,12 +433,17 @@ export class OffersService {
         data: {
           offerId, sellerId, buyerId: offer.buyerId, totalAmount, platformFeePct, platformFee,
           netSellerAmount: round2(totalAmount - platformFee),
-          status: OrderStatus.CONFIRMED,
+          status: initialOrderStatus(acceptanceRequired) as OrderStatus,
           unitPrice, quantity, acceptedRoundId: round.id,
           paymentTermsSnapshot: Object.freeze({ ...snapshot }) as any,
           termsAcceptedAt: acceptedAt, termsAcceptedById: actorId,
+          // The agreed terms are the buyer's confirmation; the seller's acceptance is recorded when it happens.
+          ...(acceptanceRequired ? { buyerConfirmedAt: acceptedAt } : {}),
           statusHistory: {
-            create: { status: OrderStatus.CONFIRMED, changedBy: actorId, note: role === 'SELLER' ? 'Offer accepted' : 'Counter-offer accepted by buyer' },
+            create: {
+              status: initialOrderStatus(acceptanceRequired) as OrderStatus, changedBy: actorId,
+              note: (role === 'SELLER' ? 'Offer accepted' : 'Counter-offer accepted by buyer') + (acceptanceRequired ? ' - awaiting seller acceptance' : ''),
+            },
           },
         },
         include: {
@@ -440,9 +452,16 @@ export class OffersService {
           buyer: { select: { profile: { select: { fullName: true } } } },
         },
       });
+      // Human-readable number from the order's own sequence (same pattern as requests and invoices).
+      let numbered: any = order;
+      if (typeof (order as any).orderSeq === 'number') {
+        const orderNumber = formatDocumentNumber('ORD', (order as any).orderSeq, (order as any).createdAt);
+        await tx.order.update({ where: { id: order.id }, data: { orderNumber } });
+        numbered = { ...order, orderNumber };
+      }
       // No ledger rows here on purpose: the sale is booked when the order is COMPLETED.
       const updatedOffer = await tx.offer.findUnique({ where: { id: offerId } });
-      return { offer: updatedOffer, order, unitPrice, totalAmount, roundNo: round.roundNo, snapshot };
+      return { offer: updatedOffer, order: numbered, unitPrice, totalAmount, roundNo: round.roundNo, snapshot };
     });
 
     const otherParty = role === 'SELLER' ? pre.buyerId : sellerId;
@@ -450,7 +469,7 @@ export class OffersService {
       userId: otherParty,
       type: NotificationType.OFFER_ACCEPTED,
       title: role === 'SELLER' ? 'Your offer was accepted' : 'Your counter-offer was accepted',
-      body: `An order of ${this.fmtMoney(result.totalAmount)} was created at ${this.fmtMoney(result.unitPrice)} per unit. Terms: ${describeTerms(result.snapshot)}.`,
+      body: `An order of ${this.fmtMoney(result.totalAmount)} was created at ${this.fmtMoney(result.unitPrice)} per unit. Terms: ${describeTerms(result.snapshot)}.${(result as any).order?.status === 'PENDING' ? ' The order is confirmed once the seller accepts it.' : ''}`,
       data: destination(role === 'SELLER' ? '/buyer' : '/seller', { tab: 'orders', entityType: 'order', entityId: (result as any).order?.id }),
     });
     await recordAudit(this.prisma, actorId, 'offer_round_accepted', 'offer', offerId, {
@@ -580,7 +599,11 @@ export class OffersService {
 // can move an order out of DISPUTED.
 type OrderParty = 'seller' | 'buyer';
 const ORDER_TRANSITIONS: Record<OrderStatus, { to: OrderStatus; allowedParties: OrderParty[] }[]> = {
-  [OrderStatus.PENDING]: [],
+  // Awaiting the seller's acceptance (only exists while the acceptance flag is on). The seller accepts or
+  // declines through OrdersService.accept/decline; here the buyer may withdraw and the seller may cancel.
+  [OrderStatus.PENDING]: [
+    { to: OrderStatus.CANCELLED, allowedParties: ['seller', 'buyer'] },
+  ],
   [OrderStatus.CONFIRMED]: [
     { to: OrderStatus.IN_TRANSIT, allowedParties: ['seller'] },
     { to: OrderStatus.CANCELLED, allowedParties: ['seller', 'buyer'] },
@@ -644,7 +667,7 @@ export class OrdersService {
     const where: any = role === 'seller' ? { sellerId: userId } : { buyerId: userId };
     if (status) where.status = status;
 
-    return this.prisma.order.findMany({
+    const rows = await this.prisma.order.findMany({
       where,
       include: {
         offer: {
@@ -655,10 +678,20 @@ export class OrdersService {
         seller: { select: { profile: { select: { fullName: true, city: true } } } },
         buyer: { select: { profile: { select: { fullName: true, city: true } } } },
         payments: { select: { amount: true, status: true, method: true, paidAt: true } },
+        // Read-only extras for the order list: delivery date and the real status history.
+        transportRequest: { select: { id: true, requestNumber: true, status: true, requiredDate: true, estimatedArrival: true, deliveredAt: true } },
+        // Milestone 4: the order's live warehouse booking (at most one), shown in the order details.
+        storageBookings: {
+          where: { status: { in: LIVE_BOOKING_STATUSES as any } },
+          select: { id: true, bookingSeq: true, createdAt: true, status: true, quantityTons: true, entryDate: true, warehouse: { select: { name: true, city: true, province: true, address: true } } },
+        },
+        statusHistory: { orderBy: { createdAt: 'asc' }, select: { status: true, note: true, createdAt: true } },
         _count: { select: { testingRequests: true } },
       },
       orderBy: { createdAt: 'desc' },
     });
+    // Give each linked booking its WHB- reference (defensive: older callers and test doubles may omit the include).
+    return rows.map((r: any) => ({ ...r, storageBookings: (r.storageBookings ?? []).map((b: any) => withBookingReference(b)) }));
   }
 
   async findOne(orderId: string, userId: string) {
@@ -694,6 +727,67 @@ export class OrdersService {
       ...order,
       paymentTermsSummary: describeTerms(terms),
       paymentSchedule: computeSchedule(terms, Number(order.totalAmount), contextFromOrder(order as any)),
+    };
+  }
+
+  // GET /orders/:id/activity - the chronological trail (Milestone 5). Built only from records that carry a real
+  // timestamp; see order-activity.util.ts. Visible to the order's buyer and seller and to staff.
+  async activity(orderId: string, userId: string, role?: string) {
+    const order: any = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      select: {
+        id: true, status: true, buyerId: true, sellerId: true, createdAt: true, buyerConfirmedAt: true, sellerAcceptedAt: true,
+        sellerDeclinedAt: true, sellerDeclineReason: true, completedAt: true,
+        statusHistory: { orderBy: { createdAt: 'asc' }, select: { id: true, status: true, note: true, createdAt: true } },
+      },
+    });
+    const staff = role === 'ADMIN' || role === 'MODERATOR';
+    // Same answer for "no such order" and "not yours", so order ids cannot be probed.
+    if (!order || (!staff && order.buyerId !== userId && order.sellerId !== userId)) throw new NotFoundException('Order not found');
+    const viewer: Viewer = order.sellerId === userId && order.buyerId !== userId ? 'SELLER' : order.buyerId === userId ? 'BUYER' : 'ADMIN';
+
+    const [invoices, bookings, transport, tests] = await Promise.all([
+      this.prisma.sellerInvoice.findMany({
+        where: { orderId },
+        select: {
+          id: true, invoiceNumber: true, status: true, issuedAt: true, paymentSubmittedAt: true, paymentConfirmedAt: true, voidedAt: true, voidReason: true,
+          evidence: { select: { createdAt: true, removedAt: true } },
+        },
+      }),
+      this.prisma.storageBooking.findMany({
+        where: { orderId },
+        select: {
+          id: true, bookingSeq: true, createdAt: true, status: true, acceptedAt: true, rejectedAt: true, cancelledAt: true, completedAt: true, rejectionReason: true, cancelReason: true,
+          warehouse: { select: { name: true } },
+          goodsReceiptNote: { select: { receivedAt: true, grnNumber: true } },
+          receipt: { select: { createdAt: true, receiptNumber: true } },
+        },
+      }),
+      this.prisma.transportRequest.findUnique({
+        where: { orderId },
+        select: { requestNumber: true, orderNumber: true, status: true, createdAt: true, quotedAt: true, orderConfirmedAt: true, pickedUpAt: true, deliveredAt: true, acknowledgedAt: true },
+      }),
+      this.prisma.testingRequest.findMany({
+        where: { orderId },
+        select: { id: true, requestNumber: true, status: true, sellerId: true, createdAt: true, statusEvents: { select: { id: true, fromStatus: true, toStatus: true, actorRole: true, createdAt: true, attachments: true } } },
+      }),
+    ]);
+    const invoiceIds = invoices.map((i: any) => i.id);
+    const audit = invoiceIds.length
+      ? await this.prisma.auditLog.findMany({
+          where: { entityType: 'invoice', entityId: { in: invoiceIds }, action: { in: ['seller_invoice_payment_submitted', 'seller_invoice_payment_rejected'] } },
+          select: { id: true, action: true, entityId: true, createdAt: true, details: true },
+        })
+      : [];
+    // Buyer reference and rejection reason only: nothing else from the audit details is passed on.
+    const safeAudit = audit.map((a: any) => ({ id: a.id, action: a.action, entityId: a.entityId, createdAt: a.createdAt, details: { reference: a.details?.reference, reason: a.details?.reason } }));
+
+    return {
+      orderId,
+      events: buildOrderActivity({
+        order, statusHistory: order.statusHistory, invoices, bookings: bookings.map((b: any) => withBookingReference(b)),
+        transport, tests, audit: safeAudit, viewer, viewerId: userId,
+      }),
     };
   }
 
@@ -783,6 +877,65 @@ export class OrdersService {
       body: `Order ${orderId.slice(0, 8)} is now ${status.replace('_', ' ').toLowerCase()}${note ? ` — ${note}` : ''}.`,
       data: destination(other === order.buyerId ? '/buyer' : '/seller', { tab: 'orders', entityType: 'order', entityId: orderId }),
     });
+    return updated;
+  }
+
+  // ─── SELLER ACCEPTANCE (Milestone 3A) ─────────────────────────────────────
+  // Only exists for orders created PENDING (acceptance flag on). Repeats are harmless: a second accept or
+  // decline returns the order as it is and sends no second notification.
+  async accept(orderId: string, sellerId: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundException('Order not found');
+    const d = decideAcceptance(order as any, sellerId, 'accept');
+    if (d.kind === 'deny') throw d.code === 'forbidden' ? new ForbiddenException(d.message) : new BadRequestException(d.message);
+    if (d.kind === 'already') return order;
+
+    const now = new Date();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const res = await tx.order.updateMany({ where: { id: orderId, status: OrderStatus.PENDING }, data: { status: OrderStatus.CONFIRMED, sellerAcceptedAt: now } });
+      if (res.count === 0) throw new BadRequestException('This order was just updated - please refresh and try again');
+      await tx.orderStatusHistory.create({ data: { orderId, status: OrderStatus.CONFIRMED, changedBy: sellerId, note: 'Accepted by seller' } });
+      return tx.order.findUnique({ where: { id: orderId } });
+    });
+    await this.notifications.notify({
+      userId: order.buyerId,
+      type: NotificationType.ORDER_UPDATE,
+      title: 'Order accepted by the seller',
+      body: `Order ${(order as any).orderNumber ?? orderId.slice(0, 8)} is confirmed. The seller will send you an invoice.`,
+      data: destination('/buyer', { tab: 'orders', entityType: 'order', entityId: orderId }),
+    });
+    await recordAudit(this.prisma, sellerId, 'order_accepted_by_seller', 'order', orderId, {});
+    return updated;
+  }
+
+  async decline(orderId: string, sellerId: string, reason: string) {
+    const order = await this.prisma.order.findUnique({ where: { id: orderId }, include: { offer: { select: { productId: true, quantity: true } } } });
+    if (!order) throw new NotFoundException('Order not found');
+    const d = decideAcceptance(order as any, sellerId, 'decline', reason);
+    if (d.kind === 'deny') throw d.code === 'forbidden' ? new ForbiddenException(d.message) : new BadRequestException(d.message);
+    if (d.kind === 'already') return order;
+
+    const note = reason.trim();
+    const now = new Date();
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const res = await tx.order.updateMany({
+        where: { id: orderId, status: OrderStatus.PENDING },
+        data: { status: OrderStatus.CANCELLED, sellerDeclinedAt: now, sellerDeclineReason: note, cancelledAt: now, cancelReason: note },
+      });
+      if (res.count === 0) throw new BadRequestException('This order was just updated - please refresh and try again');
+      await tx.orderStatusHistory.create({ data: { orderId, status: OrderStatus.CANCELLED, changedBy: sellerId, note: `Declined by seller: ${note}` } });
+      if (order.offer) await this.restoreStock(tx, { productId: order.offer.productId, quantity: order.quantity ?? order.offer.quantity });
+      await this.voidOpenInvoices(tx, orderId);
+      return tx.order.findUnique({ where: { id: orderId } });
+    });
+    await this.notifications.notify({
+      userId: order.buyerId,
+      type: NotificationType.ORDER_UPDATE,
+      title: 'Order declined by the seller',
+      body: `Order ${(order as any).orderNumber ?? orderId.slice(0, 8)} was declined: ${note}.`,
+      data: destination('/buyer', { tab: 'orders', entityType: 'order', entityId: orderId }),
+    });
+    await recordAudit(this.prisma, sellerId, 'order_declined_by_seller', 'order', orderId, { reason: note });
     return updated;
   }
 

@@ -11,6 +11,7 @@ import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { resultsComplete } from './testing-results.service';
 
 import { destination } from '../notifications/destinations';
+import { logisticsBlockReason, counterpartyOf } from '../offers/order-logistics.util';
 export class CreateTestingRequestDto {
   @IsString() agencyId: string;
   @IsOptional() @IsString() productId?: string;
@@ -580,11 +581,16 @@ export class TransportService {
 
   async createRequest(requesterId: string, dto: CreateTransportRequestDto) {
     if (dto.providerId) await this.assertProvider(dto.providerId);
+    let linkedOrder: { buyerId: string; sellerId: string } | null = null;
     if (dto.orderId) {
       // an order can only be shipped by one of its own parties
-      const order = await this.prisma.order.findUnique({ where: { id: dto.orderId }, select: { buyerId: true, sellerId: true } });
+      const order: any = await this.prisma.order.findUnique({ where: { id: dto.orderId }, select: { buyerId: true, sellerId: true, status: true } });
       if (!order) throw new NotFoundException('Order not found');
       if (order.buyerId !== requesterId && order.sellerId !== requesterId) throw new ForbiddenException('Not your order');
+      // Milestone 4: only an accepted, open order can be shipped (an order awaiting acceptance or a closed one cannot).
+      const blocked = logisticsBlockReason(order, 'TRANSPORT');
+      if (blocked) throw new BadRequestException(blocked);
+      linkedOrder = order;
     }
     if (dto.clientRequestId) {
       const replay = await this.prisma.transportRequest.findFirst({ where: { requesterId, clientRequestId: dto.clientRequestId } });
@@ -649,6 +655,17 @@ const requesterPhone = requester?.phoneNumber ?? null;
       throw err;
     }
     if (dto.providerId) await this.notifyProvider(created, dto.providerId);
+    // The other party on the order should know transport was requested for it.
+    const other = linkedOrder ? counterpartyOf(linkedOrder, requesterId) : null;
+    if (other && dto.orderId) {
+      await this.notifications.notify({
+        userId: other,
+        type: NotificationType.TRANSPORT_UPDATE,
+        title: 'Transport requested for your order',
+        body: `${created.requestNumber}: ${created.pickupCity} → ${created.deliveryCity}. Waiting for a transporter's quote.`,
+        data: destination(other === (linkedOrder as any).sellerId ? '/seller' : '/buyer', { tab: 'orders', entityType: 'order', entityId: dto.orderId }),
+      });
+    }
     await recordAudit(this.prisma, requesterId, 'transport_request_created', 'transport', created.id, { requestNumber: created.requestNumber });
     return created;
   }

@@ -48,7 +48,9 @@ function makePrismaStub(log: LogEntry[]): any {
           return (...args: any[]) => {
             log.push({ model: modelName, method, args: args[0] });
             if (method === 'findMany') return Promise.resolve([]);
-            if (method === 'count') return Promise.resolve(0);
+if (method === 'count') return Promise.resolve(0);
+if (method === 'groupBy') return Promise.resolve([]);
+if (method === 'updateMany') return Promise.resolve({ count: 0 });
             if (method === 'findUnique' || method === 'findFirst') return Promise.resolve(null);
             if (method === 'create' || method === 'update' || method === 'upsert')
               return Promise.resolve({ id: 'stub-id' });
@@ -198,12 +200,13 @@ describe('Round 2 / Milestone 1 — live route-ordering audit', () => {
     expect(hitFindUniqueWithDashboardAsId).toBe(false);
   });
 
-  test('GET /categories/admin/all and /cities/admin/all dispatch correctly', async () => {
-    for (const path of ['/categories/admin/all', '/cities/admin/all', '/units/admin/all']) {
-      const { status, log: calls } = await hit('GET', path);
-      console.log(`${path} ->`, status, JSON.stringify(calls));
-    }
-  });
+ test('GET /categories/admin/all and /cities/admin/all dispatch correctly', async () => {
+  for (const path of ['/categories/admin/all', '/cities/admin/all', '/units/admin/all']) {
+    const { status, log: calls } = await hit('GET', path);
+    console.log(`${path} ->`, status, JSON.stringify(calls));
+    expect(status).toBe(200);
+  }
+});
 
   test('GET /testing/agencies/admin/all and /transport/providers/admin/all', async () => {
     for (const path of ['/testing/admin/all', '/transport/admin/all']) {
@@ -246,14 +249,18 @@ describe('Round 2 / Milestone 1 — live route-ordering audit', () => {
     expect(touchedUserUpdate).toBe(true);
   });
 
-  test('Notifications: GET /unread-count and PATCH /read-all dispatch to their handlers, not :id/read', async () => {
-    const a = await hit('GET', '/notifications/unread-count');
-    expect(a.log.some((c) => c.model === 'notification' && c.method === 'count' && c.args?.where?.userId === 'test-admin-id')).toBe(true);
-    log.length = 0;
-    const b = await hit('PATCH', '/notifications/read-all');
-    expect(b.log.some((c) => c.model === 'notification' && c.method === 'updateMany')).toBe(true);
-    expect(b.log.some((c) => c.model === 'notification' && c.method === 'findUnique')).toBe(false);
-  });
+test('Notifications: GET /unread-count and PATCH /read-all dispatch to their handlers, not :id/read', async () => {
+  const a = await hit('GET', '/notifications/unread-count');
+  expect(a.status).toBe(200);
+  expect(a.log.some((c) => c.model === 'notification' && c.method === 'count' && c.args?.where?.userId === 'test-admin-id')).toBe(true);
+
+  log.length = 0;
+
+  const b = await hit('PATCH', '/notifications/read-all');
+  expect(b.status).toBe(200);
+  expect(b.log.some((c) => c.model === 'notification' && c.method === 'updateMany')).toBe(true);
+  expect(b.log.some((c) => c.model === 'notification' && c.method === 'findUnique')).toBe(false);
+});
 
   test('GET /admin-review/:type/:id reaches the admin-review lookup for the right listing', async () => {
     const { log: calls } = await hit('GET', '/admin-review/warehouse/fake-wh-id');

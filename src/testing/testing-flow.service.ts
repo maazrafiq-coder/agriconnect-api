@@ -7,6 +7,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { recordAudit } from '../common/utils/audit.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { destination } from '../notifications/destinations';
+import { cropCategoryFor } from './crop-category.util';
 import { sellerSafeStatus, sellerSafeEvents } from './testing-status.util';
 
 // Milestone 3 — buyer asks for a quality test on a specific listing.
@@ -68,13 +69,19 @@ export class TestingFlowService {
   async options(productId: string, cropId?: string, stageId?: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId }, include: { riceDetails: true } });
     if (!product || product.status !== 'ACTIVE') throw new NotFoundException('Listing not found');
-    const crops = await this.prisma.crop.findMany({
-      where: { isActive: true, OR: [{ categorySlug: product.category }, { categorySlug: null }] },
-      orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
-      include: { stages: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }] } },
+    // Listings can carry a category slug the catalogue does not use verbatim (e.g. "paddy" for the Rice crop),
+    // so match on the aliased slug and treat any listing with rice details as rice.
+    const category = cropCategoryFor(product.category, !!product.riceDetails);
+    const include: any = { stages: { where: { isActive: true }, orderBy: [{ sortOrder: 'asc' }] } };
+    const order = [{ sortOrder: 'asc' }, { name: 'asc' }] as any;
+    let crops: any[] = await this.prisma.crop.findMany({
+      where: { isActive: true, OR: [{ categorySlug: category }, { categorySlug: null }] },
+      orderBy: order, include,
     });
+    // Last resort so the dropdown is never empty while the catalogue has active crops.
+    if (!crops.length) crops = await this.prisma.crop.findMany({ where: { isActive: true }, orderBy: order, include });
     // A crop linked to the listing's category is preferred; unlinked crops only when nothing is linked.
-    const linked = crops.filter((c: any) => c.categorySlug === product.category);
+    const linked = crops.filter((c: any) => c.categorySlug === category);
     const candidates = (linked.length ? linked : crops).map((c: any) => ({ id: c.id, name: c.name, slug: c.slug, stages: c.stages.map((s: any) => ({ id: s.id, name: s.name })) }));
     const out: any = {
       product: { id: product.id, name: product.name, variety: product.riceDetails?.variety ?? null, stage: product.riceDetails?.stage ?? null, quantity: product.quantity, unit: product.unit, city: product.locationCity },

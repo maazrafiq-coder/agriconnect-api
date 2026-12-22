@@ -52,13 +52,15 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PATCH | `/media/:id/set-primary` | Media | APPROVED account |
 | DELETE | `/media/:id` | Media | APPROVED account |
 | GET | `/notifications/` | Notifications | Any logged-in session (read) |
+| GET | `/notifications/centre` | Notifications | Any logged-in session (read) |
+| GET | `/notifications/preferences` | Notifications | Any logged-in session (read) |
+| PUT | `/notifications/preferences` | Notifications | Pre-login or own-account action (reviewed exception) |
+| DELETE | `/notifications/read` | Notifications | Pre-login or own-account action (reviewed exception) |
 | GET | `/notifications/unread-count` | Notifications | Any logged-in session (read) |
 | PATCH | `/notifications/read-all` | Notifications | Pre-login or own-account action (reviewed exception) |
 | PATCH | `/notifications/:id/read` | Notifications | Pre-login or own-account action (reviewed exception) |
-| GET | `/notifications/centre`, `/notifications/preferences` | Notifications | Any logged-in session (read). Own notifications only (M8). |
-| PATCH | `/notifications/:id/unread` | Notifications | Pre-login or own-account action (reviewed exception), own notifications only (M8) |
-| DELETE | `/notifications/:id`, `/notifications/read` | Notifications | Pre-login or own-account action (reviewed exception), own notifications only (M8) |
-| PUT | `/notifications/preferences` | Notifications | Pre-login or own-account action (reviewed exception). Only OFFER_*, TESTING, TRANSPORT and WAREHOUSE types can be muted (M8). |
+| PATCH | `/notifications/:id/unread` | Notifications | Pre-login or own-account action (reviewed exception) |
+| DELETE | `/notifications/:id` | Notifications | Pre-login or own-account action (reviewed exception) |
 | POST | `/offers/` | Offers | APPROVED account |
 | POST | `/offers/terms/preview` | Offers | APPROVED account |
 | GET | `/offers/received` | Offers | Any logged-in session (read) |
@@ -75,21 +77,29 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/orders/` | Orders | Any logged-in session (read) |
 | GET | `/orders/admin/summary` | Orders | Staff: ADMIN |
 | GET | `/orders/admin` | Orders | Staff: ADMIN |
+| GET | `/orders/:id/activity` | Orders | Any logged-in session (read) |
 | GET | `/orders/:id` | Orders | Any logged-in session (read) |
 | PATCH | `/orders/:id/status` | Orders | APPROVED account |
+| POST | `/orders/:id/accept` | Orders | APPROVED account |
+| POST | `/orders/:id/decline` | Orders | APPROVED account |
 | PATCH | `/orders/admin/:id/resolve-dispute` | Orders | Staff: ADMIN |
 | GET | `/invoices/my` | SellerInvoices | Any logged-in session (read) |
 | GET | `/invoices/issued` | SellerInvoices | Any logged-in session (read) |
 | GET | `/invoices/order/:orderId` | SellerInvoices | Any logged-in session (read) |
+| GET | `/invoices/order/:orderId/preview` | SellerInvoices | APPROVED account |
 | POST | `/invoices/order/:orderId` | SellerInvoices | APPROVED account |
 | GET | `/invoices/:id` | SellerInvoices | Any logged-in session (read) |
 | POST | `/invoices/:id/submit-payment` | SellerInvoices | APPROVED account |
+| POST | `/invoices/:id/evidence` | SellerInvoices | APPROVED account |
+| GET | `/invoices/:id/evidence` | SellerInvoices | Any logged-in session (read) |
+| GET | `/invoices/:id/evidence/:evidenceId/url` | SellerInvoices | Any logged-in session (read) |
+| DELETE | `/invoices/:id/evidence/:evidenceId` | SellerInvoices | APPROVED account |
 | POST | `/invoices/:id/confirm-payment` | SellerInvoices | APPROVED account |
 | POST | `/invoices/:id/reject-payment` | SellerInvoices | APPROVED account |
 | POST | `/invoices/:id/void` | SellerInvoices | APPROVED account |
 | POST | `/invoices/:id/replace` | SellerInvoices | APPROVED account |
 | GET | `/products/` | Products | Public / token |
-| GET | `/products/stage-options` | Products | Public. Stage names + live listing counts only (M7), never prices. Registered above `/products/:id`. |
+| GET | `/products/stage-options` | Products | Public / token |
 | GET | `/products/my` | Products | Any logged-in session (read) |
 | GET | `/products/saved` | Products | Any logged-in session (read) |
 | DELETE | `/products/:id` | Products | APPROVED account |
@@ -100,6 +110,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PATCH | `/products/:id/status` | Products | APPROVED account |
 | POST | `/products/:id/media` | Products | APPROVED account |
 | PATCH | `/products/media/:mediaId/set-primary` | Products | APPROVED account |
+| DELETE | `/products/media/:mediaId` | Products | APPROVED account |
 | POST | `/products/:id/save` | Products | Pre-login or own-account action (reviewed exception) |
 | GET | `/products/admin/all` | Products | Staff: ADMIN |
 | PATCH | `/products/admin/:id/approve` | Products | Staff: ADMIN |
@@ -116,6 +127,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/review/clarifications/attachments/file/:token` | Review | Public / token |
 | GET | `/settings/admin/` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/platform-fee` | Settings | Staff: ADMIN |
+| PUT | `/settings/admin/order-acceptance` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/commodity-prices` | Settings | Staff: ADMIN |
 | DELETE | `/settings/admin/commodity-prices/:commodity` | Settings | Staff: ADMIN |
 | GET | `/testing/agencies` | Testing | Public / token |
@@ -123,6 +135,22 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/testing/my-agency` | Testing | Any logged-in session (read) |
 | PATCH | `/testing/my-agency` | Testing | APPROVED account |
 | POST | `/testing/requests` | Testing | APPROVED account |
+| GET | `/testing/product-options/:productId` | Testing | Any logged-in session (read) |
+| POST | `/testing/requests/for-product` | Testing | APPROVED account |
+| POST | `/testing/requests/:id/cancel` | Testing | APPROVED account |
+| GET | `/testing/lab/requests/:id/quote-draft` | Testing | Staff: TESTING_AGENCY |
+| POST | `/testing/lab/requests/:id/quote` | Testing | APPROVED account |
+| POST | `/testing/lab/requests/:id/decline` | Testing | APPROVED account |
+| POST | `/testing/requests/:id/quote/approve` | Testing | APPROVED account |
+| POST | `/testing/requests/:id/quote/reject` | Testing | APPROVED account |
+| POST | `/testing/lab/requests/:id/results` | Testing | APPROVED account |
+| POST | `/testing/requests/:id/share` | Testing | APPROVED account |
+| GET | `/testing/requests/:id/quotes` | Testing | Any logged-in session (read) |
+| GET | `/testing/requests/:id/history` | Testing | Any logged-in session (read) |
+| GET | `/testing/seller/requests` | Testing | Staff: SELLER |
+| GET | `/testing/seller/requests/:id` | Testing | Staff: SELLER |
+| POST | `/testing/seller/requests/:id/accept` | Testing | APPROVED account |
+| POST | `/testing/seller/requests/:id/reject` | Testing | APPROVED account |
 | GET | `/testing/requests/my` | Testing | Any logged-in session (read) |
 | PATCH | `/testing/requests/:id/status` | Testing | APPROVED account |
 | POST | `/testing/requests/:id/report` | Testing | APPROVED account |
@@ -217,6 +245,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/transport-invoices/:id/void` | TransportInvoices | APPROVED account |
 | POST | `/transport-invoices/:id/replace` | TransportInvoices | APPROVED account |
 
+
 ## Milestone 6A – Quality catalogue and lab test services
 | Route | Access |
 |---|---|
@@ -241,3 +270,13 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | `GET /testing/requests/:id/history` | Requester, listing seller (quotation steps removed, quote statuses collapsed to REQUESTED), assigned lab (only from the point it was forwarded), admin/moderator. |
 | Lab endpoints (`requests/my?role=agency`, status, report, upload) | AWAITING_SELLER and SELLER_REJECTED requests are hidden from the lab (404). |
 | `GET /orders/:id` | Seller sees testing requests reduced to an allow-list (no fee/payment/report/quotation; quote statuses shown as REQUESTED); buyer unchanged. |
+
+
+## Milestone 6 – Website CMS
+| Route | Access |
+|---|---|
+| `GET /public/cms/bundle`, `GET /public/cms/pages/:key` | Public, read-only. Published revisions only: no draft, note, author or revision id is ever returned. `Cache-Control: public, max-age=60`. |
+| `GET /cms/admin/pages`, `GET /cms/admin/pages/:key`, `GET …/preview`, `GET …/revisions`, `GET …/revisions/:revisionId` | ADMIN only (moderators excluded). |
+| `PUT /cms/admin/pages/:key/draft` | ADMIN only. Plain text, registry keys only, per-field length limits, optimistic `baseVersion`. Audited (`CMS_DRAFT_SAVED`). |
+| `POST /cms/admin/pages/:key/publish` | ADMIN only. Needs `confirm: true` and the `revisionId` of the current draft. Audited (`CMS_PUBLISHED`). |
+| `POST /cms/admin/pages/:key/restore/:revisionId` | ADMIN only. Creates a new draft from an old revision; never publishes. Audited (`CMS_RESTORED`). |

@@ -1,7 +1,7 @@
 // ─── DTOs ─────────────────────────────────────────────────────────────────────
 import {
   IsString, IsNumber, IsOptional, IsEnum, IsBoolean,
-  IsDateString, IsArray, Min, ValidateNested, IsObject,
+  IsDateString, IsArray, Min, Max, ValidateNested, IsObject,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RiceStage } from '@prisma/client';
@@ -22,13 +22,13 @@ export class RiceDetailDto {
   @IsOptional() @IsNumber()
   grainLengthMm?: number;
 
-  @IsOptional() @IsNumber()
+  @IsOptional() @IsNumber() @Min(0) @Max(10)
   grainWidthMm?: number;
 
   @IsOptional() @IsNumber()
   brokenPct?: number;
 
-  @IsOptional() @IsNumber()
+  @IsOptional() @IsNumber() @Min(0) @Max(100)
   chalkinessPct?: number;
 
   @IsOptional() @IsNumber()
@@ -37,10 +37,10 @@ export class RiceDetailDto {
   @IsOptional() @IsNumber()
   foreignMatterPct?: number;
 
-  @IsOptional() @IsNumber()
+  @IsOptional() @IsNumber() @Min(0) @Max(100)
   millingYieldPct?: number;
 
-  @IsOptional() @IsNumber()
+  @IsOptional() @IsNumber() @Min(0) @Max(100)
   whitenessIndex?: number;
 }
 
