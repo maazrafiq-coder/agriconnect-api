@@ -10,6 +10,7 @@ export interface ValidationResult { clean: Record<string, string>; errors: strin
 
 // Characters that have no place in plain website copy: control characters (newline and tab are allowed in
 // paragraphs only) and the zero-width / bidi override characters used to disguise text.
+// eslint-disable-next-line no-control-regex -- finding control characters is the purpose
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
 const INVISIBLE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
 
@@ -41,6 +42,7 @@ export function validateContent(pageKey: string, input: unknown): ValidationResu
 
 export function cleanNote(note: unknown): string | null {
   if (typeof note !== 'string') return null;
+  // eslint-disable-next-line no-control-regex -- deliberately removes control characters
   const n = note.replace(/[\u0000-\u001F\u007F]/g, ' ').trim();
   return n ? n.slice(0, MAX_NOTE_CHARS) : null;
 }

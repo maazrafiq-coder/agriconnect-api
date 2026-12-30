@@ -36,6 +36,7 @@ describe('payment evidence rules', () => {
   it('sanitises file names', () => {
     expect(safeFileName('../../etc/passwd')).toBe('passwd');
     expect(safeFileName('C:\\x\\proof<1>.png')).toBe('proof1.png');
+    expect(safeFileName('pro\u0000of\u001f\u007f.png')).toBe('proof.png');
     expect(safeFileName('')).toBe('payment-proof');
     expect(safeFileName(undefined)).toBe('payment-proof');
     expect(safeFileName('a'.repeat(300)).length).toBe(120);
