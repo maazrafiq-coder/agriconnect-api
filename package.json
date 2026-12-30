@@ -23,7 +23,7 @@
     "db:seed": "ts-node prisma/seed.ts",
     "db:studio": "prisma studio",
     "test:integration": "jest --config test/jest-integration.json --runInBand",
-    "test:integration:setup": "DATABASE_URL=$TEST_DATABASE_URL prisma db push --skip-generate --force-reset",
+    "test:integration:setup": "DATABASE_URL=${TEST_DATABASE_URL:?is not set} prisma migrate reset --force --skip-seed --skip-generate",
     "db:baseline": "sh scripts/baseline-migration.sh",
     "db:deploy": "prisma migrate deploy",
     "typecheck": "tsc --noEmit",

@@ -28,13 +28,17 @@ describeDb('Trade loop & ledger (real database)', () => {
   });
   afterAll(async () => { await prisma.$disconnect(); });
 
+  // Every offer carries payment terms, and whoever sends or accepts one must agree to them.
+  const agree = { acceptTerms: true };
+  const terms = { paymentTerms: { type: 'FULL_ADVANCE' }, ...agree };
+
   const offerOn = (productId: string, over: Record<string, any> = {}) =>
-    svc.offers.create(buyer.id, { productId, offeredPrice: 90, quantity: 20, ...over } as any);
+    svc.offers.create(buyer.id, { productId, offeredPrice: 90, quantity: 20, ...terms, ...over } as any);
 
   it('accept: creates the order at the offered price, deducts stock, books nothing in the ledger yet', async () => {
     const p = await makeProduct(prisma, seller.id, { quantity: 100 });
     const offer = await offerOn(p.id);
-    const { order } = (await svc.offers.accept(offer.id, seller.id)) as any;
+    const { order } = (await svc.offers.accept(offer.id, seller.id, agree)) as any;
 
     expect(Number(order.totalAmount)).toBe(1800);
     expect(Number(order.platformFeePct)).toBe(1.5);
@@ -51,9 +55,9 @@ describeDb('Trade loop & ledger (real database)', () => {
 
   it('platform fee is the admin-set % at acceptance and is frozen on the order', async () => {
     const p = await makeProduct(prisma, seller.id);
-    const first = (await svc.offers.accept((await offerOn(p.id, { quantity: 10, offeredPrice: 100 })).id, seller.id)) as any;
+    const first = (await svc.offers.accept((await offerOn(p.id, { quantity: 10, offeredPrice: 100 })).id, seller.id, agree)) as any;
     await svc.settings.setPlatformFeePct(5, admin.id);
-    const second = (await svc.offers.accept((await offerOn(p.id, { quantity: 10, offeredPrice: 100 })).id, seller.id)) as any;
+    const second = (await svc.offers.accept((await offerOn(p.id, { quantity: 10, offeredPrice: 100 })).id, seller.id, agree)) as any;
     await svc.settings.setPlatformFeePct(1.5, admin.id);
 
     expect(Number(first.order.platformFee)).toBe(15);   // 1.5% of 1000
@@ -67,8 +71,8 @@ describeDb('Trade loop & ledger (real database)', () => {
     const offer = await offerOn(p.id, { offeredPrice: 80, quantity: 10 });
     await svc.offers.counter(offer.id, seller.id, { counterPrice: 95 } as any);
 
-    await expect(svc.offers.accept(offer.id, seller.id)).rejects.toThrow(/countered|waiting/i);
-    const { order } = (await svc.offers.acceptCounter(offer.id, buyer.id)) as any;
+    await expect(svc.offers.accept(offer.id, seller.id, agree)).rejects.toThrow(/countered|waiting/i);
+    const { order } = (await svc.offers.acceptCounter(offer.id, buyer.id, agree)) as any;
     expect(Number(order.totalAmount)).toBe(950);
   });
 
@@ -78,8 +82,8 @@ describeDb('Trade loop & ledger (real database)', () => {
     await svc.offers.counter(offer.id, seller.id, { counterPrice: 90 } as any);
 
     const results = await Promise.allSettled([
-      svc.offers.acceptCounter(offer.id, buyer.id),
-      svc.offers.acceptCounter(offer.id, buyer.id),
+      svc.offers.acceptCounter(offer.id, buyer.id, agree),
+      svc.offers.acceptCounter(offer.id, buyer.id, agree),
     ]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(await prisma.order.count({ where: { offerId: offer.id } })).toBe(1);
@@ -89,7 +93,7 @@ describeDb('Trade loop & ledger (real database)', () => {
   it('seller accept race: double-click creates one order', async () => {
     const p = await makeProduct(prisma, seller.id, { quantity: 100 });
     const offer = await offerOn(p.id, { quantity: 10 });
-    const results = await Promise.allSettled([svc.offers.accept(offer.id, seller.id), svc.offers.accept(offer.id, seller.id)]);
+    const results = await Promise.allSettled([svc.offers.accept(offer.id, seller.id, agree), svc.offers.accept(offer.id, seller.id, agree)]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     expect(await prisma.order.count({ where: { offerId: offer.id } })).toBe(1);
     expect((await prisma.product.findUnique({ where: { id: p.id } }))?.quantity).toBe(90);
@@ -99,7 +103,7 @@ describeDb('Trade loop & ledger (real database)', () => {
     const p = await makeProduct(prisma, seller.id, { quantity: 50 });
     const a = await offerOn(p.id, { quantity: 50 });
     const b = await offerOn(p.id, { quantity: 50 });
-    const results = await Promise.allSettled([svc.offers.accept(a.id, seller.id), svc.offers.accept(b.id, seller.id)]);
+    const results = await Promise.allSettled([svc.offers.accept(a.id, seller.id, agree), svc.offers.accept(b.id, seller.id, agree)]);
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);
     const prod = await prisma.product.findUnique({ where: { id: p.id } });
     expect(prod?.quantity).toBe(0);
@@ -112,14 +116,14 @@ describeDb('Trade loop & ledger (real database)', () => {
     const big = await offerOn(p.id, { quantity: 60 });
     const small = await offerOn(p.id, { quantity: 10 });
     const winner = await offerOn(p.id, { quantity: 70 });
-    await svc.offers.accept(winner.id, seller.id); // 30 left
+    await svc.offers.accept(winner.id, seller.id, agree); // 30 left
     expect((await prisma.offer.findUnique({ where: { id: big.id } }))?.status).toBe('REJECTED');
     expect((await prisma.offer.findUnique({ where: { id: small.id } }))?.status).toBe('PENDING');
   });
 
   it('cancelling puts the stock back and re-opens a SOLD listing; no ledger rows exist', async () => {
     const p = await makeProduct(prisma, seller.id, { quantity: 40 });
-    const { order } = (await svc.offers.accept((await offerOn(p.id, { quantity: 40 })).id, seller.id)) as any;
+    const { order } = (await svc.offers.accept((await offerOn(p.id, { quantity: 40 })).id, seller.id, agree)) as any;
     expect((await prisma.product.findUnique({ where: { id: p.id } }))?.status).toBe('SOLD');
 
     await svc.orders.updateStatus(order.id, seller.id, 'CANCELLED' as any, 'Out of stock after all');
@@ -131,7 +135,7 @@ describeDb('Trade loop & ledger (real database)', () => {
 
   it('completing books net proceeds + platform fee exactly once; the totals add up to the order', async () => {
     const p = await makeProduct(prisma, seller.id);
-    const { order } = (await svc.offers.accept((await offerOn(p.id, { quantity: 20, offeredPrice: 100 })).id, seller.id)) as any;
+    const { order } = (await svc.offers.accept((await offerOn(p.id, { quantity: 20, offeredPrice: 100 })).id, seller.id, agree)) as any;
 
     await svc.orders.updateStatus(order.id, seller.id, 'IN_TRANSIT' as any);
     await svc.orders.updateStatus(order.id, buyer.id, 'DELIVERED' as any);
@@ -152,12 +156,12 @@ describeDb('Trade loop & ledger (real database)', () => {
 
   it('a disputed order resolved as completed books the sale once; resolved as cancelled restores stock and books nothing', async () => {
     const p = await makeProduct(prisma, seller.id, { quantity: 100 });
-    const done = (await svc.offers.accept((await offerOn(p.id, { quantity: 10 })).id, seller.id)) as any;
+    const done = (await svc.offers.accept((await offerOn(p.id, { quantity: 10 })).id, seller.id, agree)) as any;
     await svc.orders.updateStatus(done.order.id, buyer.id, 'DISPUTED' as any, 'Goods not as described');
     await svc.orders.adminResolveDispute(done.order.id, admin.id, 'completed', 'Seller was right');
     expect(await prisma.transaction.count({ where: { referenceId: done.order.id } })).toBe(2);
 
-    const cancelled = (await svc.offers.accept((await offerOn(p.id, { quantity: 10 })).id, seller.id)) as any;
+    const cancelled = (await svc.offers.accept((await offerOn(p.id, { quantity: 10 })).id, seller.id, agree)) as any;
     await svc.orders.updateStatus(cancelled.order.id, buyer.id, 'DISPUTED' as any, 'Never arrived');
     const before = (await prisma.product.findUnique({ where: { id: p.id } }))?.quantity;
     await svc.orders.adminResolveDispute(cancelled.order.id, admin.id, 'cancelled', 'Refund the buyer');
@@ -170,7 +174,7 @@ describeDb('Trade loop & ledger (real database)', () => {
     const p = await makeProduct(prisma, s.id, { quantity: 1000 });
     let expectedNet = 0, expectedFee = 0;
     for (const qty of [10, 25, 40]) {
-      const { order } = (await svc.offers.accept((await svc.offers.create(buyer.id, { productId: p.id, offeredPrice: 100, quantity: qty } as any)).id, s.id)) as any;
+      const { order } = (await svc.offers.accept((await svc.offers.create(buyer.id, { productId: p.id, offeredPrice: 100, quantity: qty, ...terms } as any)).id, s.id, agree)) as any;
       await svc.orders.updateStatus(order.id, s.id, 'IN_TRANSIT' as any);
       await svc.orders.updateStatus(order.id, buyer.id, 'DELIVERED' as any);
       await svc.orders.updateStatus(order.id, buyer.id, 'COMPLETED' as any);
