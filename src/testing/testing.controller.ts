@@ -6,7 +6,7 @@ import { TransportService, CreateTransportRequestDto, BookTransportDto, Transpor
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RequireApproved } from '../common/guards/approved-user.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
-import { Roles } from '../common/decorators/roles.decorator';
+import { Roles, SELLER_ROLES } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { TestingStatus } from '@prisma/client';
 import { ApprovedUserGuard } from '../common/guards/approved-user.guard';
@@ -116,19 +116,19 @@ export class TestingController {
   }
 
   @Get('seller/requests')
-  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('SELLER')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles(...SELLER_ROLES)
   sellerList(@CurrentUser('id') userId: string) { return this.flow.sellerList(userId); }
 
   @Get('seller/requests/:id')
-  @UseGuards(JwtAuthGuard, RolesGuard) @Roles('SELLER')
+  @UseGuards(JwtAuthGuard, RolesGuard) @Roles(...SELLER_ROLES)
   sellerGet(@Param('id') id: string, @CurrentUser('id') userId: string) { return this.flow.sellerGet(userId, id); }
 
   @Post('seller/requests/:id/accept')
-  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('SELLER')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles(...SELLER_ROLES)
   sellerAccept(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SellerAcceptDto) { return this.flow.accept(userId, id, dto); }
 
   @Post('seller/requests/:id/reject')
-  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('SELLER')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles(...SELLER_ROLES)
   sellerReject(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SellerRejectDto) { return this.flow.reject(userId, id, dto); }
 
   @Get('requests/my')

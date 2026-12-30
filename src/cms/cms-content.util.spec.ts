@@ -66,6 +66,7 @@ describe('validateContent', () => {
 describe('helpers', () => {
   it('cleans notes', () => {
     expect(cleanNote('  fixed typo\n ')).toBe('fixed typo');
+    expect(cleanNote('fixed\u0000typo\u007f')).toBe('fixed typo');
     expect(cleanNote('x'.repeat(500))!.length).toBe(MAX_NOTE_CHARS);
     expect(cleanNote('')).toBeNull();
     expect(cleanNote(5)).toBeNull();

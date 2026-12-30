@@ -50,15 +50,16 @@ d('Transport quote → accept → track (real database)', () => {
     return r.id as string;
   };
 
+  const paymentTerms = { type: 'FULL_ADVANCE' };
   const quoted = async (price: number) => {
     const id = await newRequest();
-    const q: any = await life.propose(id, providerId, 'PROVIDER', { price } as any);
+    const q: any = await life.propose(id, providerId, 'PROVIDER', { price, paymentTerms } as any);
     return { id, roundId: q.currentRound.id as string };
   };
 
   it('runs the full lifecycle: quote, accept, drive, deliver, acknowledge', async () => {
     const { id, roundId } = await quoted(45000);
-    await life.accept(id, buyerId, { roundId });
+    await life.accept(id, buyerId, { roundId, acceptTerms: true });
     let row = await prisma.transportRequest.findUnique({ where: { id } });
     expect(row?.status).toBe('BOOKED');
     expect(Number(row?.agreedPrice)).toBe(45000);
@@ -67,7 +68,7 @@ d('Transport quote → accept → track (real database)', () => {
     await expect(life.updateTracking(id, providerId, { status: 'PICKED_UP' } as any)).rejects.toThrow(/driver/i);
     await life.updateTracking(id, providerId, { status: 'PICKED_UP', driverName: 'Ali Khan', driverPhone: '+923001234567', vehicleRegNo: 'LEA-1234' } as any);
     await life.updateTracking(id, providerId, { status: 'IN_TRANSIT' } as any);
-    await life.updateTracking(id, providerId, { status: 'DELIVERED' } as any);
+    await life.updateTracking(id, providerId, { status: 'DELIVERED', receiverName: 'Test Receiver' } as any);
     await life.acknowledge(id, buyerId, 'all good');
     row = await prisma.transportRequest.findUnique({ where: { id } });
     expect(row?.status).toBe('COMPLETED');
@@ -76,7 +77,7 @@ d('Transport quote → accept → track (real database)', () => {
 
   it('two simultaneous accepts book it exactly once', async () => {
     const { id, roundId } = await quoted(30000);
-    const results = await Promise.allSettled([life.accept(id, buyerId, { roundId }), life.accept(id, buyerId, { roundId })]);
+    const results = await Promise.allSettled([life.accept(id, buyerId, { roundId, acceptTerms: true }), life.accept(id, buyerId, { roundId, acceptTerms: true })]);
     expect(results.filter(r => r.status === 'fulfilled').length).toBeGreaterThanOrEqual(1);
     const row = await prisma.transportRequest.findUnique({ where: { id } });
     expect(row?.status).toBe('BOOKED');
@@ -85,8 +86,8 @@ d('Transport quote → accept → track (real database)', () => {
 
   it('after acceptance a re-quote is refused and the DB trigger protects the agreed price', async () => {
     const { id, roundId } = await quoted(10000);
-    await life.accept(id, buyerId, { roundId });
-    await expect(life.propose(id, providerId, 'PROVIDER', { price: 99999 } as any)).rejects.toThrow();
+    await life.accept(id, buyerId, { roundId, acceptTerms: true });
+    await expect(life.propose(id, providerId, 'PROVIDER', { price: 99999, paymentTerms } as any)).rejects.toThrow(/can't be sent/);
     await expect(prisma.transportRequest.update({ where: { id }, data: { agreedPrice: 1 } })).rejects.toThrow(/immutable/);
     const row = await prisma.transportRequest.findUnique({ where: { id } });
     expect(Number(row?.agreedPrice)).toBe(10000);

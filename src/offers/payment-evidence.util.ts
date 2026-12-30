@@ -27,6 +27,7 @@ export const canRemoveEvidence = (party: Party, status: string, uploadedById: st
 // A name that is safe to show and store: no folders, no control characters, bounded length.
 export function safeFileName(name: string | undefined | null): string {
   const base = String(name ?? '').split(/[\\/]/).pop() ?? '';
+  // eslint-disable-next-line no-control-regex -- deliberately removes control characters
   const cleaned = base.replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '').trim();
   return (cleaned || 'payment-proof').slice(0, 120);
 }
