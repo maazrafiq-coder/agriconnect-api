@@ -27,3 +27,16 @@ prisma/migrations/dev.db
 
 # Coverage
 coverage/
+
+# Local environment copies (keep the shared example trackable)
+.env.*
+!.env.example
+
+# Local generated files and database snapshots, repository root only.
+# Do not ignore *.sql globally: prisma/migrations must stay trackable.
+/prisma-client.zip
+/railway-introspected.prisma
+/current-schema.sql
+/*-diff.sql
+/*-to-current.sql
+/*.patch
