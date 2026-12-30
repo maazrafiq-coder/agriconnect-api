@@ -88,7 +88,7 @@ export function shapeRequest(r: any, viewer: Viewer) {
   const live = (r.invoices || []).find((i: any) => i.status !== 'VOID') || null;
   const openDispute = (r.disputes || []).find((d: any) => ['OPEN', 'RESPONDED'].includes(d.status)) || null;
   const {
-    quoteRounds, invoices, disputes, order, requester, provider, ...rest
+    quoteRounds, invoices, disputes, order, requester, provider, testingRequest, ...rest
   } = r;
   // Contact person + number: only the requester, the ASSIGNED provider and admins (never anyone else).
   return {
@@ -98,6 +98,8 @@ export function shapeRequest(r: any, viewer: Viewer) {
     transportOrderRef: r.orderNumber ?? null,
     orderRef: orderRef(r.orderId), // the linked MARKETPLACE order (if any); transportOrderRef is this shipment's own TRO- number
     order: order ? { id: order.id, ref: orderRef(order.id), productName: order.offer?.product?.name ?? null } : null,
+    // Lab improvements M4: the test whose sample this is. A label only - never results, quotation or fee.
+    sampleTest: testingRequest ? { requestNumber: testingRequest.requestNumber, laboratory: testingRequest.agency?.name ?? null, product: testingRequest.productSnapshot?.name ?? null } : null,
     requesterName: requester?.profile?.fullName ?? null,
     requesterCity: requester?.profile?.city ?? null,
     requesterBusiness: requester?.profile?.businessName ?? null,

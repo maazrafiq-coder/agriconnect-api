@@ -1,5 +1,5 @@
 import { Throttle } from '@nestjs/throttler';
-import { Controller, Get, Post, Patch, Param, Body, Query, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Param, Body, Query, ParseIntPipe, UseGuards, UseInterceptors, UploadedFile } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { TestingService, CreateTestingRequestDto, SubmitReportDto, AgencyQueryDto, RegisterAgencyDto, UpdateAgencyDto } from './testing.service';
 import { TransportService, CreateTransportRequestDto, BookTransportDto, TransportQueryDto, RegisterProviderDto, UpdateProviderDto } from './testing.service';
@@ -13,17 +13,24 @@ import { ApprovedUserGuard } from '../common/guards/approved-user.guard';
 import { TestingFlowService, CreateProductTestDto, SellerAcceptDto, SellerRejectDto } from './testing-flow.service';
 import { Headers } from '@nestjs/common';
 import { TestingResultsService, SaveResultsDto, ShareResultsDto } from './testing-results.service';
+import { TestingReportService, AmendReportFormDto } from './testing-report.service';
 import { TestingQuoteService, SendQuoteDto, LabDeclineDto, QuoteResponseDto, QuoteRejectDto } from './testing-quote.service';
 import { IDEM } from '../transport/transport.shared';
 
 // ─── TESTING CONTROLLER ───────────────────────────────────────────────────────
 @Controller('testing')
 export class TestingController {
-  constructor(private readonly testingService: TestingService, private readonly flow: TestingFlowService, private readonly quotes: TestingQuoteService, private readonly results: TestingResultsService) {}
+  constructor(private readonly testingService: TestingService, private readonly flow: TestingFlowService, private readonly quotes: TestingQuoteService, private readonly results: TestingResultsService, private readonly reports: TestingReportService) {}
 
   @Get('agencies')
   findAgencies(@Query() query: AgencyQueryDto) {
     return this.testingService.findAllAgencies(query);
+  }
+
+  // GET /testing/agencies/:userId - public laboratory page
+  @Get('agencies/:userId')
+  getAgencyProfile(@Param('userId') userId: string) {
+    return this.testingService.getAgencyProfile(userId);
   }
 
   // ─── OPERATOR SELF-SERVICE ───────────────────────────────────────────────
@@ -37,7 +44,8 @@ export class TestingController {
   // GET /testing/my-agency — operator's own listing + request stats
   @Get('my-agency')
   @UseGuards(JwtAuthGuard)
-  getMyAgency(@CurrentUser('id') userId: string) {
+  async getMyAgency(@CurrentUser('id') userId: string) {
+    await this.quotes.expireStale({ agencyId: userId });
     return this.testingService.getMyAgency(userId);
   }
 
@@ -174,6 +182,21 @@ export class TestingController {
     return this.testingService.uploadReportFile(id, userId, file);
   }
 
+  // GET /testing/requests/:id/reports - every submitted version, newest first (requester, laboratory, staff)
+  @Get('requests/:id/reports')
+  @UseGuards(JwtAuthGuard)
+  listReports(@Param('id') id: string, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) { return this.reports.list(id, userId, role); }
+
+  @Get('requests/:id/reports/:version/file')
+  @UseGuards(JwtAuthGuard)
+  reportVersionFile(@Param('id') id: string, @Param('version', ParseIntPipe) version: number, @CurrentUser('id') userId: string, @CurrentUser('role') role: string) { return this.reports.file(id, version, userId, role); }
+
+  // POST /testing/lab/requests/:id/report/corrections - multipart: `data` (JSON) + optional `file`. Adds a version.
+  @Post('lab/requests/:id/report/corrections')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  @UseInterceptors(FileInterceptor('file'))
+  amendReport(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: AmendReportFormDto, @UploadedFile() file?: Express.Multer.File) { return this.reports.amend(userId, id, dto, file); }
+
   // GET /testing/requests/:id/report-file — fresh signed link (requester, agency, staff)
   @Get('requests/:id/report-file')
   @UseGuards(JwtAuthGuard)
@@ -218,6 +241,12 @@ export class TransportController {
   @Get('providers')
   findProviders(@Query() query: TransportQueryDto) {
     return this.transportService.findAllProviders(query);
+  }
+
+  // GET /transport/providers/:userId - public transporter page
+  @Get('providers/:userId')
+  getProviderProfile(@Param('userId') userId: string) {
+    return this.transportService.getProviderProfile(userId);
   }
 
   // ─── OPERATOR SELF-SERVICE ───────────────────────────────────────────────

@@ -22,3 +22,12 @@ export function sellerSafeEvents<T extends { fromStatus?: string | null; toStatu
       ? { ...e, fromStatus: 'REQUESTED', comment: e.toStatus === 'ASSIGNED' ? 'Test confirmed by the buyer' : null, attachments: null }
       : e));
 }
+
+// Until the laboratory submits, results, notes and files are its private draft. The live columns of a request carry
+// them from the first save, so anything returned to someone other than the lab or staff goes through here.
+export function hideDraftReport<T extends { status: string }>(r: T): T {
+  if (r.status === 'COMPLETED') return r;
+  const out: any = { ...r };
+  for (const k of ['results', 'resultsSavedAt', 'reportData', 'reportUrl', 'reportFileKey', 'reportFileName']) if (k in out) out[k] = null;
+  return out;
+}

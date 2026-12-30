@@ -2,12 +2,13 @@ import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { TestingResultsService, resultsComplete } from './testing-results.service';
 import { TestingService } from './testing.service';
 import { TestingFlowService } from './testing-flow.service';
+import { OrdersService } from '../offers/offers.service';
 import { sellerSafeEvents } from './testing-status.util';
 
 function fake() {
   let n = 0;
-  const t: any = { testingRequest: [] as any[], testingStatusEvent: [] as any[], auditLog: [] as any[], testingAgencyProfile: [{ userId: 'lab1', name: 'Lab One', city: 'Lahore' }], user: [{ id: 'buyer1', profile: { fullName: 'Ali' } }] };
-  const m = (r: any, w: any = {}): boolean => Object.entries(w).every(([k, v]: any) => (v && typeof v === 'object' && 'in' in v ? v.in.includes(r[k]) : r[k] === v));
+  const t: any = { testingReport: [] as any[], testingRequest: [] as any[], testingStatusEvent: [] as any[], auditLog: [] as any[], testingAgencyProfile: [{ userId: 'lab1', name: 'Lab One', city: 'Lahore' }], user: [{ id: 'buyer1', profile: { fullName: 'Ali' } }] };
+  const m = (r: any, w: any = {}): boolean => Object.entries(w).every(([k, v]: any) => (v && typeof v === 'object' && 'in' in v ? v.in.includes(r[k]) : v && typeof v === 'object' && 'notIn' in v ? !v.notIn.includes(r[k]) : r[k] === v));
   const coll = (name: string) => ({
     findUnique: async ({ where }: any) => { const k = Object.keys(where)[0]; const r = t[name].find((x: any) => x[k] === where[k]); return r ? { ...r } : null; },
     findFirst: async ({ where }: any = {}) => { const r = t[name].find((x: any) => m(x, where)); return r ? { ...r, requester: t.user[0], agency: { name: 'Lab One', city: 'Lahore' } } : null; },
@@ -16,7 +17,7 @@ function fake() {
     update: async ({ where, data }: any) => { const r = t[name].find((x: any) => x.id === where.id); Object.assign(r, data); return { ...r }; },
     updateMany: async ({ where, data }: any) => { const rs = t[name].filter((x: any) => m(x, where)); rs.forEach((r: any) => Object.assign(r, data)); return { count: rs.length }; },
   });
-  const prisma: any = { testingRequest: coll('testingRequest'), testingStatusEvent: coll('testingStatusEvent'), auditLog: coll('auditLog'), testingAgencyProfile: coll('testingAgencyProfile'), user: coll('user') };
+  const prisma: any = { $transaction: async (fn: any) => fn(prisma), testingReport: coll('testingReport'), testingRequest: coll('testingRequest'), testingStatusEvent: coll('testingStatusEvent'), auditLog: coll('auditLog'), testingAgencyProfile: coll('testingAgencyProfile'), user: coll('user') };
   return { prisma, t };
 }
 const METRICS = [{ id: 'm1', name: 'Moisture', unit: '%', valueType: 'QUANTITATIVE' }, { id: 'm2', name: 'Colour', unit: null, valueType: 'QUALITATIVE' }];
@@ -145,6 +146,27 @@ describe('Milestone 4B — results, sharing and lab audit trail', () => {
         { fromStatus: 'IN_PROGRESS', toStatus: 'COMPLETED', comment: 'Report submitted' },
       ] as any);
       expect(rows.map((r: any) => r.comment)).toEqual(['Buyer chose to share', 'Report submitted']);
+    });
+  });
+
+  describe('a draft report stays private to the laboratory', () => {
+    const draft = { results: [{ metricId: 'm1', value: '12.5' }], reportData: { notes: 'draft note' }, resultsSavedAt: new Date(), reportUrl: 'https://draft.example' };
+    const secret = /12\.5|k\.pdf|R\.pdf|draft/;
+    it('the buyer list carries no results, notes or file until the report is submitted', async () => {
+      Object.assign(f.t.testingRequest[0], draft);
+      expect(JSON.stringify(await ts.getMyRequests('buyer1', 'requester'))).not.toMatch(secret);
+      expect(JSON.stringify(await ts.getMyRequests('lab1', 'agency'))).toMatch(secret);
+      f.t.testingRequest[0].status = 'COMPLETED';
+      expect(JSON.stringify(await ts.getMyRequests('buyer1', 'requester'))).toMatch(/12\.5/);
+    });
+    it('nor do the buyer\'s order details', async () => {
+      const order = { id: 'o1', buyerId: 'buyer1', sellerId: 'seller1', testingRequests: [base(draft)] };
+      const orders = new OrdersService({ order: { findUnique: async () => ({ ...order }) } } as any, {} as any);
+      expect(JSON.stringify(await orders.findOne('o1', 'buyer1'))).not.toMatch(secret);
+    });
+    it('nor does the reply when the buyer changes the status', async () => {
+      Object.assign(f.t.testingRequest[0], draft, { status: 'ASSIGNED' });
+      expect(JSON.stringify(await ts.updateStatus('r1', 'buyer1', 'CANCELLED' as any))).not.toMatch(secret);
     });
   });
 

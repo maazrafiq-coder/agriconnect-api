@@ -14,6 +14,7 @@ function fake() {
     ],
     testingAgencyProfile: [{ userId: 'lab1', name: 'Lab One', city: 'Lahore', province: 'Punjab', isVerified: true, rating: 4, isActive: true }],
     user: [{ id: 'buyer1', profile: { fullName: 'Ali Buyer', city: 'Karachi' } }, { id: 'seller1', profile: { fullName: 'Sam Seller' } }],
+    transportProfile: [{ userId: 'truck1', companyName: 'Fast Movers', isActive: true }, { userId: 'truck2', companyName: 'Delisted Movers', isActive: false }],
     testingRequest: [] as any[], testingStatusEvent: [] as any[], auditLog: [] as any[],
   };
   const match = (r: any, w: any = {}): boolean => Object.entries(w).every(([k, v]: any) => v && typeof v === 'object' && 'notIn' in v ? !v.notIn.includes(r[k]) : v && typeof v === 'object' && 'in' in v ? v.in.includes(r[k]) : v && typeof v === 'object' && 'OR' in v ? true : k === 'OR' ? v.some((x: any) => match(r, x)) : k === 'metric' || k === 'isActive' && false ? true : r[k] === v);
@@ -30,7 +31,7 @@ function fake() {
     return r;
   };
   const prisma: any = {
-    product: find('product'), user: find('user'), testingAgencyProfile: find('testingAgencyProfile'),
+    product: find('product'), transportProfile: find('transportProfile'), user: find('user'), testingAgencyProfile: find('testingAgencyProfile'),
     crop: { findMany: async ({ where }: any) => t.crop.filter((c: any) => c.isActive && where.OR.some((o: any) => o.categorySlug === null ? c.categorySlug === null : c.categorySlug === o.categorySlug)) },
     labTestService: { findMany: async ({ where }: any) => t.labTestService.filter((s: any) => s.cropId === where.cropId && s.isActive && s.metric.status === 'APPROVED') },
     testingRequest: {
@@ -65,6 +66,41 @@ describe('Milestone 3 — seller-confirmed testing requests', () => {
     });
     it('rejects a crop that does not match the listing', async () => {
       await expect(flow.options('p1', 'nope')).rejects.toThrow(BadRequestException);
+    });
+  });
+
+  describe('how the sample reaches the laboratory', () => {
+    const pick = (r: any) => [r.sampleArrangedBy, r.sampleMethod, r.sampleTransporterId];
+    it.each([['LAB', 'SELF'], ['LAB', 'TRANSPORT'], ['REQUESTER', 'SELF'], ['REQUESTER', 'TRANSPORT']])('records %s + %s', async (sampleArrangedBy, sampleMethod) => {
+      expect(pick(await flow.create('buyer1', dto({ sampleArrangedBy, sampleMethod })))).toEqual([sampleArrangedBy, sampleMethod, null]);
+    });
+    it('records a preferred transporter without booking or telling them', async () => {
+      const r: any = await flow.create('buyer1', dto({ sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleTransporterId: 'truck1' }));
+      expect(pick(r)).toEqual(['REQUESTER', 'TRANSPORT', 'truck1']);
+      expect(notes.map((x) => x.userId)).toEqual(['seller1']); // and there is no transportRequest table here to write to
+    });
+    it.each([
+      ['a transporter with self pick-up', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'SELF', sampleTransporterId: 'truck1' }],
+      ['a transporter when the laboratory arranges it', { sampleArrangedBy: 'LAB', sampleMethod: 'TRANSPORT', sampleTransporterId: 'truck1' }],
+      ['a transporter with no arrangement', { sampleTransporterId: 'truck1' }],
+      ['half an arrangement', { sampleArrangedBy: 'LAB' }],
+      ['the other half', { sampleMethod: 'SELF' }],
+      ['a delisted transporter', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleTransporterId: 'truck2' }],
+      ['an unknown transporter', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleTransporterId: 'nobody' }],
+    ])('refuses %s', async (_n, o) => {
+      await expect(flow.create('buyer1', dto(o))).rejects.toThrow(BadRequestException);
+      expect(f.t.testingRequest).toHaveLength(0);
+    });
+    it('still accepts a request from an older screen that does not ask', async () => {
+      expect(pick(await flow.create('buyer1', dto())).every((x) => x == null)).toBe(true);
+    });
+    it('the seller sees who is responsible, before and after confirming; old requests say nothing', async () => {
+      const r: any = await flow.create('buyer1', dto({ sampleArrangedBy: 'LAB', sampleMethod: 'SELF' }));
+      expect((await flow.sellerGet('seller1', r.id) as any).sampleArrangement).toEqual({ arrangedBy: 'LAB', method: 'SELF', transporter: null });
+      await flow.accept('seller1', r.id, { availabilityConfirmed: true });
+      expect((await flow.sellerGet('seller1', r.id) as any).sampleArrangement).toMatchObject({ arrangedBy: 'LAB' });
+      const old: any = await flow.create('buyer1', dto());
+      expect((await flow.sellerGet('seller1', old.id) as any).sampleArrangement).toBeNull();
     });
   });
 

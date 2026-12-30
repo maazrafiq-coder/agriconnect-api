@@ -64,6 +64,8 @@ const EXPECTED_PUBLIC = [
   // published website text (Milestone 6): read-only, published revisions only, cached for a minute
   'GET /public/cms/bundle', 'GET /public/cms/pages/:key',
   'GET /testing/agencies', 'GET /transport/providers',
+  // one laboratory / transporter page: an allow-listed subset of the fields the two lists above already return
+  'GET /testing/agencies/:userId', 'GET /transport/providers/:userId',
   // shipment tracking by unguessable id
   'GET /transport/track/:id',
   // probes

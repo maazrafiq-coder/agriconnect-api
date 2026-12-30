@@ -1,7 +1,8 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { TestingQuoteService } from './testing-quote.service';
 import { TestingFlowService } from './testing-flow.service';
 import { TestingService } from './testing.service';
+import { TestingController } from './testing.controller';
 import { sellerSafeEvents, sellerSafeStatus } from './testing-status.util';
 
 // Minimal in-memory Prisma stand-in for the quotation flow.
@@ -259,5 +260,65 @@ describe('Milestone 5 — direct requests are quoted too', () => {
     const svc = new TestingQuoteService(f.prisma, { notify: async (x: any) => { notes.push(x); } } as any);
     await svc.cancel('buyer1', 'r1');
     expect(notes.map((x) => x.userId)).toEqual(['lab1']);
+  });
+});
+
+// Lab improvements M1: the full quotation history is kept, and an answer applies only to the version the buyer saw.
+describe('Quotation revision history', () => {
+  let f: ReturnType<typeof fake>; let svc: TestingQuoteService; let notes: any[];
+  beforeEach(() => {
+    f = fake(); notes = [];
+    f.t.testingRequest.push(base());
+    svc = new TestingQuoteService(f.prisma, { notify: async (x: any) => { notes.push(x); } } as any);
+  });
+  const send = (o: any = {}) => svc.send('lab1', 'r1', { lines: lines(), validDays: 7, ...o } as any);
+
+  it('refuses to approve a version the buyer was not looking at, and changes nothing', async () => {
+    const v1: any = await send();
+    await send({ lines: lines(5000, 5000) });
+    await expect(svc.approve('buyer1', 'r1', { quoteId: v1.quotes[0].id })).rejects.toThrow(ConflictException);
+    expect(f.t.testingRequest[0]).toMatchObject({ status: 'QUOTED', fee: 0 });
+    expect(f.t.testingQuote.map((q: any) => q.status)).toEqual(['SUPERSEDED', 'SENT']);
+  });
+  it('refuses to decline a version the buyer was not looking at', async () => {
+    const v1: any = await send();
+    await send({ lines: lines(1000, 500) });
+    await expect(svc.reject('buyer1', 'r1', { quoteId: v1.quotes[0].id, reason: 'Too expensive' })).rejects.toThrow(ConflictException);
+    expect(f.t.testingRequest[0].status).toBe('QUOTED');
+  });
+  it('approves the current version by id; clients that send no id keep working', async () => {
+    const v: any = await send();
+    await svc.approve('buyer1', 'r1', { quoteId: v.quotes[0].id });
+    expect(f.t.testingRequest[0]).toMatchObject({ status: 'ASSIGNED', fee: 2400 });
+    f.t.testingRequest[0] = base({ id: 'r2' });
+    await svc.send('lab1', 'r2', { lines: lines() } as any);
+    await svc.approve('buyer1', 'r2');
+    expect(f.t.testingRequest[0].status).toBe('ASSIGNED');
+  });
+  it('approving a revision leaves every rate and charge of the earlier versions as they were sent', async () => {
+    await send({ otherCharges: 500, otherChargesLabel: 'Travel', note: 'First price' });
+    await svc.reject('buyer1', 'r1', { reason: 'Too expensive' });
+    const v2: any = await send({ lines: lines(1000, 500), revisionReason: '  Discount agreed  ' });
+    const r: any = await svc.approve('buyer1', 'r1', { quoteId: v2.quotes[0].id });
+    expect(r.quotes.map((q: any) => [q.version, q.status, q.total])).toEqual([[2, 'APPROVED', 1500], [1, 'REJECTED', 2900]]);
+    expect(r.quotes[0].revisionReason).toBe('Discount agreed');
+    expect(r.quotes[1]).toMatchObject({ subtotal: 2400, otherCharges: 500, otherChargesLabel: 'Travel', note: 'First price', responseNote: 'Too expensive', revisionReason: null });
+    expect(r.quotes[1].lines.map((l: any) => l.price)).toEqual([1500, 900]);
+  });
+  it('a first quotation never carries a revision reason; a revision is announced as one', async () => {
+    const v1: any = await send({ revisionReason: 'not a revision' });
+    expect(v1.quotes[0].revisionReason).toBeNull();
+    await send({ revisionReason: 'Cheaper by 500' });
+    expect(notes.at(-1).title).toMatch(/^Revised quotation received/);
+    expect(JSON.stringify(f.t.testingStatusEvent)).not.toMatch(/Cheaper by 500/);
+  });
+  it('the lab portal receives its quotations, with expired ones closed first', async () => {
+    const findMany = jest.fn().mockResolvedValue([]);
+    const prisma: any = { testingAgencyProfile: { findUnique: async () => ({ userId: 'lab1' }) }, testingRequest: { findMany, count: async () => 0 } };
+    const expireStale = jest.fn().mockResolvedValue(undefined);
+    const ctrl = new TestingController(new TestingService(prisma, {} as any, {} as any), {} as any, { expireStale } as any, {} as any, {} as any);
+    await ctrl.getMyAgency('lab1');
+    expect(expireStale).toHaveBeenCalledWith({ agencyId: 'lab1' });
+    expect(findMany.mock.calls[0][0]).toMatchObject({ where: { agencyId: 'lab1' }, include: { quotes: { orderBy: { version: 'desc' } } } });
   });
 });

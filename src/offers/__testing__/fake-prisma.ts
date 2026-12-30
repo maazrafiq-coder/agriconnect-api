@@ -132,6 +132,7 @@ export function makeFakePrisma() {
     transportInvoice: table('transportInvoice', () => ({ status: 'ISSUED', version: 1 })),
     transportDispute: table('transportDispute', () => ({ status: 'OPEN' }), [['requestId', 'clientRequestId']]),
     testingAgencyProfile: table('testingAgencyProfile'),
+    transportProfile: table('transportProfile'),
     testingRequest: table('testingRequest', () => ({ status: 'REQUESTED' }), [['requesterId', 'clientRequestId']]),
     profile: table('profile'),
     auditLog: table('auditLog'),
