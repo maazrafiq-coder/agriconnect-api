@@ -8,7 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { withAgriConnectId } from '../common/utils/agri-connect-id.util';
 import * as bcrypt from 'bcrypt';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'crypto';
-import { SESSION_ALLOWED_KYC } from './strategies/jwt.strategy';
+import { SESSION_ALLOWED_KYC, isUnapprovedStaff } from './strategies/jwt.strategy';
 import {
   RegisterDto, LoginDto, VerifyOtpDto, ResetPasswordDto, SubmitKycDto,
   ChangePasswordDto, AdminCreateUserDto, AdminResetPasswordDto,
@@ -169,6 +169,9 @@ export class AuthService {
           : 'Your account is not available for login. Contact support.',
       );
     }
+    if (isUnapprovedStaff(user)) {
+      throw new ForbiddenException('Staff accounts must be approved by an administrator before signing in.');
+    }
 
     await this.writeAuditLog(user.id, 'login', 'user', user.id);
 
@@ -214,7 +217,7 @@ export class AuthService {
 
     // A suspended / rejected account must not be able to mint new access
     // tokens, even with a refresh token that is otherwise still valid.
-    if (!record.user.isActive || !SESSION_ALLOWED_KYC.includes(record.user.kycStatus)) {
+    if (!record.user.isActive || !SESSION_ALLOWED_KYC.includes(record.user.kycStatus) || isUnapprovedStaff(record.user)) {
       await this.prisma.refreshToken.updateMany({ where: { userId: record.userId }, data: { isRevoked: true, revokedAt: new Date() } });
       throw new UnauthorizedException('This account is not active');
     }

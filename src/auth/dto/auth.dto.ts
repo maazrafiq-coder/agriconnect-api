@@ -1,5 +1,13 @@
-import { IsString, IsEmail, IsOptional, IsEnum, MinLength } from 'class-validator';
+import { IsString, IsEmail, IsOptional, IsEnum, IsIn, MinLength } from 'class-validator';
 import { UserRole } from '@prisma/client';
+
+// The account types the public sign-up form offers. An allow-list, so a role
+// added to UserRole later is never self-service by accident. Staff accounts
+// are only created by an admin (POST /auth/admin/create-user).
+export const PUBLIC_REGISTRATION_ROLES: UserRole[] = [
+  UserRole.FARMER, UserRole.TRADER, UserRole.MILLER, UserRole.EXPORTER,
+  UserRole.BUYER, UserRole.TRANSPORTER, UserRole.WAREHOUSE, UserRole.TESTING_AGENCY,
+];
 
 export class RegisterDto {
   // Phone and email are BOTH optional at the field level — validated as
@@ -18,7 +26,7 @@ export class RegisterDto {
   @MinLength(8)
   password: string;
 
-  @IsEnum(UserRole)
+  @IsIn(PUBLIC_REGISTRATION_ROLES, { message: 'Please choose a valid account type' })
   role: UserRole;
 
   @IsString()

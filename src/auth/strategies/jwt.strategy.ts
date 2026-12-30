@@ -19,6 +19,12 @@ import { PrismaService } from '../../prisma/prisma.service';
 // separately, whatever their kycStatus.
 export const SESSION_ALLOWED_KYC = ['APPROVED', 'INFO_REQUESTED', 'SUBMITTED', 'RECOMMENDED', 'REJECTED'];
 
+// Staff get no limited session: many checks (RolesGuard and the inline ones in
+// services) trust the role alone, so an ADMIN / MODERATOR that is not APPROVED
+// must never be authenticated at all.
+export const isUnapprovedStaff = (user: { role: string; kycStatus: string }) =>
+  ['ADMIN', 'MODERATOR'].includes(user.role) && user.kycStatus !== 'APPROVED';
+
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(config: ConfigService, private prisma: PrismaService) {
@@ -47,7 +53,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!user || !user.isActive) {
       throw new UnauthorizedException('This account is not active');
     }
-    if (!SESSION_ALLOWED_KYC.includes(user.kycStatus)) {
+    if (!SESSION_ALLOWED_KYC.includes(user.kycStatus) || isUnapprovedStaff(user)) {
       throw new UnauthorizedException('This account is not approved for access');
     }
 
