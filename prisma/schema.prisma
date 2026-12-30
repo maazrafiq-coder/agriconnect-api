@@ -166,7 +166,7 @@ model QualityMetric {
   slug          String          @unique
   valueType     MetricValueType @default(QUANTITATIVE)
   unit          String?         // "%", "mm", "ppb"… null for qualitative
-  allowedValues String[]        // qualitative options, e.g. colour grades (optional)
+  allowedValues String[]        @default([]) // qualitative options, e.g. colour grades (optional)
   description   String?
   status        MetricStatus    @default(APPROVED)
   isActive      Boolean         @default(true)
@@ -1762,7 +1762,7 @@ model TransportDispute {
   withdrawnAt      DateTime?
   clientRequestId  String?
   createdAt        DateTime                 @default(now())
-  updatedAt        DateTime                 @updatedAt
+  updatedAt        DateTime                 @default(now()) @updatedAt
 
   request  TransportRequest @relation(fields: [requestId], references: [id])
   raisedBy User             @relation("TransportDisputeRaiser", fields: [raisedById], references: [id])
