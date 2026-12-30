@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
 import { IsString, IsOptional, IsArray, IsDateString, IsNumber, IsInt, Min, Max, MaxLength, ArrayMinSize, ArrayMaxSize, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { randomUUID } from 'crypto';
@@ -37,10 +37,18 @@ export class SendQuoteDto {
   @IsOptional() @IsDateString() validUntil?: string;                    // alternative to validDays
   @IsOptional() @IsInt() @Min(0) @Max(120) turnaroundDays?: number;
   @IsOptional() @IsString() @MaxLength(1000) note?: string;
+  @IsOptional() @IsString() @MaxLength(500) revisionReason?: string;    // why this version replaces the previous one (ignored on v1)
 }
 export class LabDeclineDto { @IsString() @MaxLength(500) reason: string; }
-export class QuoteResponseDto { @IsOptional() @IsString() @MaxLength(500) note?: string; }
-export class QuoteRejectDto { @IsString() @MaxLength(500) reason: string; }
+// quoteId = the version the buyer was looking at. Optional only so clients that pre-date it keep working.
+export class QuoteResponseDto {
+  @IsOptional() @IsString() @MaxLength(100) quoteId?: string;
+  @IsOptional() @IsString() @MaxLength(500) note?: string;
+}
+export class QuoteRejectDto {
+  @IsOptional() @IsString() @MaxLength(100) quoteId?: string;
+  @IsString() @MaxLength(500) reason: string;
+}
 
 const money = (n: number) => Math.round(n * 100) / 100;
 const nameOf = (u: any) => u?.profile?.fullName || u?.name || 'User';
@@ -67,7 +75,7 @@ export class TestingQuoteService {
       id: q.id, requestId: q.requestId, version: q.version, status: q.status, lines: q.lines ?? [],
       otherChargesLabel: q.otherChargesLabel ?? null, otherCharges: Number(q.otherCharges ?? 0),
       subtotal: Number(q.subtotal), total: Number(q.total), currency: q.currency,
-      validUntil: q.validUntil, turnaroundDays: q.turnaroundDays ?? null, note: q.note ?? null,
+      validUntil: q.validUntil, turnaroundDays: q.turnaroundDays ?? null, note: q.note ?? null, revisionReason: q.revisionReason ?? null,
       createdAt: q.createdAt, respondedAt: q.respondedAt ?? null, responseNote: q.responseNote ?? null,
     };
   }
@@ -152,15 +160,15 @@ export class TestingQuoteService {
       const last = await tx.testingQuote.findFirst({ where: { requestId: id }, orderBy: { version: 'desc' } });
       const v = (last?.version ?? 0) + 1;
       await tx.testingQuote.create({
-        data: { id: quoteId, requestId: id, version: v, status: 'SENT', lines, otherChargesLabel: dto.otherChargesLabel?.trim() || null, otherCharges: other, subtotal, total, currency: 'PKR', validUntil, turnaroundDays: dto.turnaroundDays ?? null, note: dto.note?.trim() || null, createdById: labId },
+        data: { id: quoteId, requestId: id, version: v, status: 'SENT', lines, otherChargesLabel: dto.otherChargesLabel?.trim() || null, otherCharges: other, subtotal, total, currency: 'PKR', validUntil, turnaroundDays: dto.turnaroundDays ?? null, note: dto.note?.trim() || null, revisionReason: v > 1 ? dto.revisionReason?.trim() || null : null, createdById: labId },
       });
       return v;
     });
     await this.event(id, prevStatus, 'QUOTED', labId, 'LAB', lab, version > 1 ? `Revised quotation v${version} sent` : 'Quotation sent', { version, validUntil });
     await recordAudit(this.prisma, labId, 'TESTING_QUOTE_SENT', 'TestingRequest', id, { version });
     await this.notifications.notify({
-      userId: r.requesterId, type: NotificationType.TESTING_UPDATE, title: `Quotation received - ${r.requestNumber}`,
-      body: `${lab} sent a quotation for your test request. Review and approve it before ${validUntil.toLocaleDateString('en-GB')}.`,
+      userId: r.requesterId, type: NotificationType.TESTING_UPDATE, title: `${version > 1 ? 'Revised quotation' : 'Quotation'} received - ${r.requestNumber}`,
+      body: `${lab} sent a ${version > 1 ? 'revised ' : ''}quotation for your test request. Review and approve it before ${validUntil.toLocaleDateString('en-GB')}.`,
       data: destination('/buyer', { tab: 'testing', entityType: 'testing', entityId: id }),
     });
     return this.labView(id, labId);
@@ -201,6 +209,10 @@ export class TestingQuoteService {
     if (!q) throw new BadRequestException('There is no quotation to answer');
     return q;
   }
+  // The laboratory may revise while the buyer is reading: an answer only counts for the version on their screen.
+  private assertSeen(q: any, quoteId?: string) {
+    if (quoteId && quoteId !== q.id) throw new ConflictException(`The laboratory sent a newer quotation (v${q.version}). Review it before you answer.`);
+  }
 
   async approve(buyerId: string, id: string, dto: QuoteResponseDto = {}) {
     await this.expireStale({ requesterId: buyerId, requestId: id });
@@ -208,6 +220,7 @@ export class TestingQuoteService {
     if (r.status === 'QUOTE_EXPIRED') throw new BadRequestException('This quotation has expired. Ask the laboratory for a new one.');
     if (r.status !== 'QUOTED') throw new BadRequestException('There is no open quotation to approve');
     const q = await this.currentQuote(r);
+    this.assertSeen(q, dto.quoteId);
     if (q.status !== 'SENT') throw new BadRequestException('This quotation is no longer open');
     if (new Date(q.validUntil).getTime() <= Date.now()) throw new BadRequestException('This quotation has expired. Ask the laboratory for a new one.');
 
@@ -233,6 +246,7 @@ export class TestingQuoteService {
     const reason = (dto.reason ?? '').trim();
     if (reason.length < 3) throw new BadRequestException('Please tell the laboratory why (for example the price is too high)');
     const q = await this.currentQuote(r);
+    this.assertSeen(q, dto.quoteId);
     const done = await this.prisma.$transaction(async (tx: any) => {
       const moved = await tx.testingRequest.updateMany({ where: { id, requesterId: buyerId, status: 'QUOTED', currentQuoteId: q.id }, data: { status: 'QUOTE_REJECTED' } });
       if (!moved.count) return false;

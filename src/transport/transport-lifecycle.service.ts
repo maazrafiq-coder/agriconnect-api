@@ -26,6 +26,7 @@ import { normalizePaymentTerms, describeTerms } from '../offers/terms/payment-te
 import { Type } from 'class-transformer';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { recordAudit } from '../common/utils/audit.util';
+import { notifySampleParties } from '../testing/sample-transport.util';
 import {
   Party, QUOTE_TTL_MS, OPEN_REQUEST_STATES, LIVE_SHIPMENT_STATES, PHONE, money, partyOf, refLabel, computeTotal, Charge,
   shapeRequest, shapePublicTracking,
@@ -135,6 +136,7 @@ export class TransportLifecycleService {
       requester: { select: { profile: { select: { fullName: true, city: true } } } },
       provider: { select: { companyName: true, user: { select: { profile: { select: { fullName: true } } } } } },
       order: { select: { id: true, offer: { select: { product: { select: { name: true } } } } } },
+      testingRequest: { select: { requestNumber: true, productSnapshot: true, agency: { select: { name: true } } } },
     };
   }
 
@@ -329,6 +331,8 @@ const charges: Charge[] = rawCharges.map((item: unknown) => {
     await this.notifyParty(other === 'REQUESTER' ? req.requesterId : req.providerId, other, requestId,
       party === 'REQUESTER' ? 'Quote accepted - shipment booked' : 'Counter-offer accepted - shipment booked',
       `${money(Number(round.totalPrice))} for ${req.pickupCity} → ${req.deliveryCity}. Transport order ${req.orderNumber} (request ${req.requestNumber}). Add the driver and vehicle details before pickup.`);
+    await notifySampleParties(this.prisma, this.notifications, req, 'Transport booked for the sample of',
+      `${req.pickupCity} → ${req.deliveryCity}.${round.estimatedPickup ? ` Expected pickup: ${new Date(round.estimatedPickup).toLocaleString('en-GB')}.` : ''}`, { seller: true });
     await recordAudit(this.prisma, actorId, 'transport_round_accepted', 'transport', requestId, { roundNo: round.roundNo, price: Number(round.totalPrice), orderNumber: req.orderNumber, party });
     return this.getOne(requestId, actorId, 'USER');
   }
@@ -406,6 +410,7 @@ const charges: Charge[] = rawCharges.map((item: unknown) => {
     });
     await this.notifyParty(req.providerId, 'PROVIDER', requestId, 'Transport request cancelled',
       `${req.pickupCity} → ${req.deliveryCity} (${refLabel(req)}) was cancelled by the requester${reason?.trim() ? `: ${reason.trim()}` : '.'}`);
+    await notifySampleParties(this.prisma, this.notifications, req, 'Transport cancelled for the sample of', `${req.pickupCity} → ${req.deliveryCity}. A new transport request may follow.`, { seller: req.status === 'BOOKED' });
     await recordAudit(this.prisma, requesterId, 'transport_request_cancelled', 'transport', requestId, { reason: reason?.trim() });
     return { message: 'Request cancelled' };
   }
@@ -469,6 +474,8 @@ const charges: Charge[] = rawCharges.map((item: unknown) => {
       await this.notifyParty(request.requesterId, 'REQUESTER', requestId, 'Driver details updated',
         `${route}: driver ${driverName || 'assigned'}${data.vehicleRegNo ? `, vehicle ${data.vehicleRegNo.trim().toUpperCase()}` : ''}.`);
     }
+    if (data.status === 'PICKED_UP') await notifySampleParties(this.prisma, this.notifications, request, 'Transporter collected the sample of', `${request.pickupCity} → ${request.deliveryCity}.`, { seller: true });
+    if (data.status === 'DELIVERED') await notifySampleParties(this.prisma, this.notifications, request, 'Transporter delivered the sample of', 'The laboratory confirms receiving it before testing starts.', { seller: true });
     await recordAudit(this.prisma, providerId, 'transport_tracking_updated', 'transport', requestId, {
       status: data.status, driverChanged: !!driverChanged,
     });

@@ -363,6 +363,17 @@ enum GatePassStatus {
   REJECTED
 }
 
+// Lab improvements M3: who gets the sample to the laboratory, and how.
+enum SampleArranger {
+  LAB
+  REQUESTER
+}
+
+enum SampleMethod {
+  SELF
+  TRANSPORT
+}
+
 enum TestingStatus {
   AWAITING_SELLER   // Milestone 3: buyer submitted, waiting for the seller (lab cannot see it yet)
   SELLER_REJECTED   // Milestone 3: seller declined; never reaches the lab
@@ -1377,6 +1388,7 @@ model TestingAgencyProfile {
   basePrice       Decimal  @db.Decimal(10, 2)
   turnaroundHours Int
   coverageAreas   String[]
+  sampleAddress   String?  // where samples are delivered; shown to requesters
   isActive        Boolean  @default(true)
   isVerified      Boolean  @default(false)
   rating          Float    @default(0)
@@ -1446,12 +1458,20 @@ model TestingRequest {
   shareResultsWithSeller  Boolean    @default(false)
   resultsSharedAt         DateTime?
 
+  // ── Lab improvements M3: sample arrangement (null = requested before this was recorded)
+  sampleArrangedBy    SampleArranger?
+  sampleMethod        SampleMethod?
+  sampleTransporterId String?          // preferred transporter only; a booking is a TransportRequest
+
   // FIX 1: requester is a plain User; agency is a TestingAgencyProfile
   requester          User                 @relation("TestingRequester", fields: [requesterId], references: [id])
   agency             TestingAgencyProfile @relation(fields: [agencyId], references: [userId])
   order              Order?               @relation(fields: [orderId], references: [id])
   statusEvents       TestingStatusEvent[]
   quotes             TestingQuote[]
+  reports            TestingReport[]
+  sampleTransporter  TransportProfile?    @relation("SampleTransporter", fields: [sampleTransporterId], references: [userId])
+  transportRequests  TransportRequest[]
 
   @@index([sellerId, status])
   @@unique([requesterId, clientRequestId])
@@ -1480,6 +1500,7 @@ model TestingQuote {
   validUntil       DateTime
   turnaroundDays   Int?
   note             String?
+  revisionReason   String?  // why this version replaced the previous one (null on v1)
   createdById      String
   createdAt        DateTime @default(now())
   respondedAt      DateTime?
@@ -1494,6 +1515,32 @@ model TestingQuote {
 }
 
 // Milestone 3: append-only status trail. Rows are never updated or deleted.
+// Lab improvements M2: every submitted report, kept permanently. A correction adds a version; a database trigger
+// (migration SQL only) refuses UPDATE and DELETE. testing_requests mirrors the latest version.
+model TestingReport {
+  id                String   @id @default(uuid())
+  requestId         String
+  version           Int
+  amendmentReason   String?  // null on version 1
+  labId             String
+  labName           String?  // laboratory details as they were when the report was issued
+  labCity           String?
+  labProvince       String?
+  labAccreditations String[] @default([])
+  results           Json?    // [{metricId,name,unit,valueType,value,remark}]
+  reportData        Json?
+  reportUrl         String?
+  fileKey           String?
+  fileName          String?
+  submittedAt       DateTime
+  createdAt         DateTime @default(now())
+
+  request TestingRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+
+  @@unique([requestId, version])
+  @@map("testing_reports")
+}
+
 model TestingStatusEvent {
   id          String   @id @default(uuid())
   requestId   String
@@ -1536,6 +1583,7 @@ model TransportProfile {
   user              User             @relation(fields: [userId], references: [id])
   // All transport requests assigned to this provider
   requests          TransportRequest[]
+  sampleRequests    TestingRequest[] @relation("SampleTransporter")
 
   @@map("transport_profiles")
 }
@@ -1548,6 +1596,8 @@ model TransportRequest {
   requesterId      String          // FK → User.id (who requested transport)
   providerId       String?         // FK → TransportProfile.userId
   orderId          String?         @unique
+  // Lab improvements M4: the test whose sample this carries. One active row per test (partial unique index, migration SQL only).
+  testingRequestId String?
   pickupLocation   String
   pickupCity       String
   pickupGps        String?
@@ -1612,10 +1662,12 @@ model TransportRequest {
   requester        User             @relation("TransportRequester", fields: [requesterId], references: [id])
   provider         TransportProfile? @relation(fields: [providerId], references: [userId])
   order            Order?           @relation(fields: [orderId], references: [id])
+  testingRequest   TestingRequest?  @relation(fields: [testingRequestId], references: [id])
 
   @@unique([requesterId, clientRequestId])
   @@index([requesterId])
   @@index([providerId])
+  @@index([testingRequestId])
   @@index([status])
   @@map("transport_requests")
   @@index([providerId, status])

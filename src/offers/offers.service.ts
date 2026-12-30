@@ -8,7 +8,7 @@ import {
   Injectable, NotFoundException, ForbiddenException, BadRequestException, ConflictException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
-import { sellerSafeStatus } from '../testing/testing-status.util';
+import { hideDraftReport, sellerSafeStatus } from '../testing/testing-status.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { decideAcceptance, initialOrderStatus } from './order-acceptance.util';
@@ -722,6 +722,9 @@ export class OrdersService {
       (order as any).testingRequests = ((order as any).testingRequests ?? [])
         .filter((t: any) => t.status !== 'AWAITING_SELLER' || t.sellerId === userId)
         .map((t: any) => ({ id: t.id, requestNumber: t.requestNumber, status: sellerSafeStatus(t.status), servicesRequested: t.servicesRequested, scheduledDate: t.scheduledDate, sampleLocation: t.sampleLocation, agency: t.agency ? { name: t.agency.name, city: t.agency.city } : null, createdAt: t.createdAt }));
+    } else {
+      // A report the laboratory has not submitted yet is its private draft.
+      (order as any).testingRequests = ((order as any).testingRequests ?? []).map(hideDraftReport);
     }
     return {
       ...order,

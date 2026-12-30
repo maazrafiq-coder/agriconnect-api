@@ -9,10 +9,17 @@ import { StorageService } from '../common/storage/storage.service';
 import { randomUUID } from 'crypto';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { resultsComplete } from './testing-results.service';
+import { assertWebLink, reportSnapshot } from './testing-report.service';
+import { hideDraftReport } from './testing-status.util';
+import { SAMPLE_TRANSPORTER, SampleArrangementDto, needsPickupAddress, resolveSampleArrangement } from './sample-arrangement.util';
+import { withParties } from './testing-parties.util';
+import { assertSampleTransport, notifySampleParties, SAMPLE_TRANSPORT, withSampleTransport } from './sample-transport.util';
+
+const SAMPLE_BOOKED = 'This sample already has a transport request. Cancel it before requesting another.';
 
 import { destination } from '../notifications/destinations';
 import { logisticsBlockReason, counterpartyOf } from '../offers/order-logistics.util';
-export class CreateTestingRequestDto {
+export class CreateTestingRequestDto extends SampleArrangementDto {
   @IsString() agencyId: string;
   @IsOptional() @IsString() productId?: string;
   @IsOptional() @IsString() orderId?: string;
@@ -48,6 +55,7 @@ export class RegisterAgencyDto {
   @IsNumber() @Min(1) turnaroundHours: number;
   @IsOptional() @IsArray() @IsString({ each: true }) accreditations?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(300) sampleAddress?: string; // where samples are delivered; shown to requesters
 }
 
 export class UpdateAgencyDto {
@@ -59,6 +67,7 @@ export class UpdateAgencyDto {
   @IsOptional() @IsNumber() @Min(1) turnaroundHours?: number;
   @IsOptional() @IsArray() @IsString({ each: true }) accreditations?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) coverageAreas?: string[];
+  @IsOptional() @IsString() @MaxLength(300) sampleAddress?: string; // where samples are delivered; shown to requesters
 }
 
 // ─── TESTING REQUEST STATUS STATE MACHINE (Round 2, Milestone 7) ──────────────
@@ -70,6 +79,8 @@ export class UpdateAgencyDto {
 // (agency-only, and requires an actual report). COMPLETED is deliberately
 // excluded from every transition below; it's rejected explicitly in
 // updateStatus() with a message pointing at submitReport instead.
+// Which report versions exist, without their content (GET /testing/requests/:id/reports returns that).
+const REPORT_HEADS = { select: { version: true, submittedAt: true, amendmentReason: true }, orderBy: { version: 'desc' as const } };
 type TestingParty = 'requester' | 'agency';
 // Milestone 3: requests the laboratory must not see or act on yet / any more.
 export const PRE_LAB_STATUSES: TestingStatus[] = ['AWAITING_SELLER' as TestingStatus, 'SELLER_REJECTED' as TestingStatus];
@@ -108,8 +119,13 @@ export class TestingService {
   constructor(private prisma: PrismaService, private notifications: NotificationsService, private storage: StorageService) {}
 
   // Admin: delist a testing agency without touching the underlying account
-  private async labName(id: string): Promise<string | null> {
-    try { return (await this.prisma.testingAgencyProfile.findUnique({ where: { userId: id } }))?.name ?? null; } catch { return null; }
+  private async labProfile(id: string) {
+    try { return await this.prisma.testingAgencyProfile.findUnique({ where: { userId: id } }); } catch { return null; }
+  }
+  private async labName(id: string): Promise<string | null> { return (await this.labProfile(id))?.name ?? null; }
+  // P2025 = the row no longer had the expected status when the guarded update ran.
+  private changed<T>(update: Promise<T>): Promise<T> {
+    return update.catch((err: any) => { throw err?.code === 'P2025' ? new BadRequestException('This request changed. Refresh and try again.') : err; });
   }
 
   async adminSetActive(agencyId: string, isActive: boolean, actorId?: string) {
@@ -169,6 +185,19 @@ export class TestingService {
     return { data, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
   }
 
+  // Public page of one laboratory. Explicit allow-list; a delisted or suspended laboratory has no page.
+  async getAgencyProfile(userId: string) {
+    const agency = await this.prisma.testingAgencyProfile.findFirst({
+      where: { userId, isActive: true, user: { isActive: true } },
+      select: {
+        id: true, userId: true, name: true, city: true, province: true, services: true, accreditations: true, coverageAreas: true,
+        basePrice: true, turnaroundHours: true, sampleAddress: true, isVerified: true, rating: true, reviewCount: true, createdAt: true,
+      },
+    });
+    if (!agency) throw new NotFoundException('Laboratory not found');
+    return agency;
+  }
+
   async createRequest(requesterId: string, dto: CreateTestingRequestDto) {
     const agency = await this.prisma.testingAgencyProfile.findUnique({
       where: { userId: dto.agencyId },
@@ -205,6 +234,10 @@ export class TestingService {
       });
       if (replay) return replay;
     }
+    const arrangement = await resolveSampleArrangement(this.prisma, dto);
+    if (needsPickupAddress(arrangement as SampleArrangementDto) && (dto.sampleLocation ?? '').trim().length < 3) {
+      throw new BadRequestException('Enter the address the sample will be collected from');
+    }
     try {
       return await this.prisma.$transaction(async (tx) => {
     const row = await tx.testingRequest.create({
@@ -220,6 +253,7 @@ export class TestingService {
         fee,
         requestedMetrics,
         sampleLocation: dto.sampleLocation,
+        ...arrangement,
         notes: dto.notes,
         status: TestingStatus.REQUESTED,
       },
@@ -259,21 +293,28 @@ export class TestingService {
     const agency = await this.prisma.testingAgencyProfile.findUnique({ where: { userId } });
     if (!agency) throw new NotFoundException('No testing agency profile found');
 
-    const [requests, pending, completed] = await Promise.all([
+    const [requests, total, pending, completed] = await Promise.all([
       this.prisma.testingRequest.findMany({
         where: { agencyId: userId, status: { notIn: PRE_LAB_STATUSES } },
-        include: { requester: { select: { profile: { select: { fullName: true, city: true } } } } },
+        include: {
+          requester: { select: { profile: { select: { fullName: true, city: true } } } },
+          quotes: { orderBy: { version: 'desc' } }, // the laboratory's own quotation history
+          reports: REPORT_HEADS,
+          sampleTransporter: SAMPLE_TRANSPORTER,
+          transportRequests: SAMPLE_TRANSPORT,
+        },
         orderBy: { createdAt: 'desc' },
         take: 10,
       }),
+      this.prisma.testingRequest.count({ where: { agencyId: userId, status: { notIn: PRE_LAB_STATUSES } } }),
       this.prisma.testingRequest.count({ where: { agencyId: userId, status: { in: ['REQUESTED', 'ASSIGNED', 'SAMPLE_COLLECTED', 'IN_PROGRESS'] as any } } }),
       this.prisma.testingRequest.count({ where: { agencyId: userId, status: 'COMPLETED' as any } }),
     ]);
 
     return {
       agency,
-      stats: { totalRequests: requests.length, pendingRequests: pending, completedRequests: completed },
-      recentRequests: requests,
+      stats: { totalRequests: total, pendingRequests: pending, completedRequests: completed },
+      recentRequests: requests.map(withSampleTransport),
     };
   }
 
@@ -285,16 +326,21 @@ export class TestingService {
 
   async getMyRequests(userId: string, role: 'requester' | 'agency') {
     const where = role === 'requester' ? { requesterId: userId } : { agencyId: userId, status: { notIn: PRE_LAB_STATUSES } };
-    return this.prisma.testingRequest.findMany({
+    const rows = await this.prisma.testingRequest.findMany({
       where,
       include: {
         requester: { select: { profile: { select: { fullName: true, city: true } } } },
-        agency: { select: { name: true, city: true, user: { select: { profile: { select: { fullName: true } } } } } },
+        agency: { select: { name: true, city: true, sampleAddress: true, user: { select: { profile: { select: { fullName: true } } } } } },
+        sampleTransporter: SAMPLE_TRANSPORTER,
+        transportRequests: SAMPLE_TRANSPORT,
         // Milestone 4A: quotations go to the buyer and the quoting laboratory only (this list is never the seller's).
         quotes: { orderBy: { version: 'desc' } },
+        reports: REPORT_HEADS,
       },
       orderBy: { createdAt: 'desc' },
     });
+    if (role !== 'requester') return rows.map(withSampleTransport);
+    return (await withParties(this.prisma, rows)).map((r) => hideDraftReport(withSampleTransport(r) as any));
   }
 
   async submitReport(requestId: string, agencyId: string, dto: SubmitReportDto) {
@@ -319,16 +365,24 @@ export class TestingService {
     if (!hasReport) {
       throw new BadRequestException('Attach the report file (or enter the results) before submitting');
     }
+    assertWebLink(dto.reportUrl);
+    const lab = await this.labProfile(agencyId);
 
-    const done = await this.prisma.testingRequest.update({
-      where: { id: requestId },
-      data: {
-        reportUrl: dto.reportUrl?.trim() || undefined,
-        reportData: dto.reportData,
-        status: TestingStatus.COMPLETED,
-        completedAt: new Date(),
-      },
-    });
+    // Completing the request and storing version 1 of the report happen together or not at all. The status in `where`
+    // means two submissions cannot both win, and the copy is taken from the row as it was completed.
+    const done = await this.changed(this.prisma.$transaction(async (tx: any) => {
+      const row = await tx.testingRequest.update({
+        where: { id: requestId, status: request.status },
+        data: {
+          reportUrl: dto.reportUrl?.trim() || undefined,
+          reportData: dto.reportData,
+          status: TestingStatus.COMPLETED,
+          completedAt: new Date(),
+        },
+      });
+      await tx.testingReport.create({ data: { version: 1, ...reportSnapshot(row, lab) } });
+      return row;
+    }));
     try {
       await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: 'COMPLETED', actorId: agencyId, actorRole: 'LAB', actorName: await this.labName(agencyId), comment: 'Report submitted' } });
     } catch { /* history is best effort */ }
@@ -364,10 +418,11 @@ export class TestingService {
     if (request.status === TestingStatus.COMPLETED) {
       throw new BadRequestException('The report was already submitted and can no longer be replaced');
     }
-    await this.prisma.testingRequest.update({
-      where: { id: requestId },
+    // The status in `where`: a file arriving just after the report was submitted must not replace the submitted one.
+    await this.changed(this.prisma.testingRequest.update({
+      where: { id: requestId, status: request.status },
       data: { reportFileKey: file.filename, reportFileName: file.originalname || 'report' },
-    });
+    }));
     try { await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: request.status, actorId: agencyId, actorRole: 'LAB', actorName: await this.labName(agencyId), comment: `Report file attached (${file.originalname || 'report'})` } }); } catch { /* best effort */ }
     return { message: 'File attached. Submit the report to finish.', fileName: file.originalname || 'report' };
   }
@@ -437,7 +492,7 @@ export class TestingService {
         data: destination(party === 'agency' ? '/buyer' : '/testing-portal', { tab: party === 'agency' ? 'testing' : undefined, entityType: 'testing', entityId: requestId }),
       });
     }
-    return updated;
+    return party === 'requester' ? hideDraftReport(updated) : updated;
   }
 }
 
@@ -462,6 +517,8 @@ export class CreateTransportRequestDto {
   @IsOptional() @IsString() @MaxLength(100) contactName?: string;
   @IsOptional() @IsString() @Matches(PHONE_RE, { message: 'Enter a valid contact phone number' }) contactPhone?: string;
   @IsOptional() @IsString() orderId?: string;
+  // Lab improvements M4: this shipment carries the sample of a laboratory test.
+  @IsOptional() @IsString() testingRequestId?: string;
   @IsOptional() @IsString() notes?: string;
   clientRequestId?: string; // set by the controller from the Idempotency-Key header
 }
@@ -563,6 +620,19 @@ export class TransportService {
     return { data, meta: { total, page, limit, totalPages: Math.ceil(total / limit) } };
   }
 
+  // Public page of one transporter. Explicit allow-list (no licence number); delisted or suspended = no page.
+  async getProviderProfile(userId: string) {
+    const provider = await this.prisma.transportProfile.findFirst({
+      where: { userId, isActive: true, user: { isActive: true } },
+      select: {
+        id: true, userId: true, companyName: true, vehicleTypes: true, maxCapacityTons: true, coverageProvinces: true, pricePerKm: true,
+        hasGps: true, hasInsurance: true, isVerified: true, rating: true, reviewCount: true, createdAt: true,
+      },
+    });
+    if (!provider) throw new NotFoundException('Transporter not found');
+    return provider;
+  }
+
   private async assertProvider(providerUserId: string) {
     const provider = await this.prisma.transportProfile.findUnique({ where: { userId: providerUserId } });
     if (!provider || !provider.isActive) throw new NotFoundException('Transport provider not found');
@@ -580,6 +650,10 @@ export class TransportService {
   }
 
   async createRequest(requesterId: string, dto: CreateTransportRequestDto) {
+    if (dto.testingRequestId) {
+      if (dto.orderId) throw new BadRequestException('A transport request is for a test sample or an order, not both');
+      if (!dto.providerId) throw new BadRequestException('Choose a transporter for the sample');
+    }
     if (dto.providerId) await this.assertProvider(dto.providerId);
     let linkedOrder: { buyerId: string; sellerId: string } | null = null;
     if (dto.orderId) {
@@ -615,6 +689,12 @@ const requesterPhone = requester?.phoneNumber ?? null;
     let created;
     try {
       created = await this.prisma.$transaction(async (tx) => {
+        if (dto.testingRequestId) {
+          await assertSampleTransport(tx, dto.testingRequestId, requesterId);
+          if (await tx.transportRequest.findFirst({ where: { testingRequestId: dto.testingRequestId, status: { not: 'CANCELLED' } } })) {
+            throw new BadRequestException(SAMPLE_BOOKED);
+          }
+        }
         const row = await tx.transportRequest.create({
           data: {
             requestNumber: `TMP-${randomUUID()}`,
@@ -635,6 +715,7 @@ const requesterPhone = requester?.phoneNumber ?? null;
             contactName: dto.contactName?.trim() || requesterName,
             contactPhone: dto.contactPhone?.trim() || requesterPhone,
             orderId: dto.orderId,
+            testingRequestId: dto.testingRequestId || null,
             notes: dto.notes,
             clientRequestId: dto.clientRequestId || null,
           },
@@ -651,10 +732,12 @@ const requesterPhone = requester?.phoneNumber ?? null;
           if (replay) return replay;
         }
         if (dto.orderId) throw new BadRequestException('This order already has a transport request.');
+        if (dto.testingRequestId) throw new BadRequestException(SAMPLE_BOOKED);
       }
       throw err;
     }
     if (dto.providerId) await this.notifyProvider(created, dto.providerId);
+    await notifySampleParties(this.prisma, this.notifications, created, 'Transport requested for the sample of', `${created.pickupCity} → ${created.deliveryCity}. Waiting for the transporter to confirm.`);
     // The other party on the order should know transport was requested for it.
     const other = linkedOrder ? counterpartyOf(linkedOrder, requesterId) : null;
     if (other && dto.orderId) {
@@ -683,6 +766,7 @@ const requesterPhone = requester?.phoneNumber ?? null;
       if (!['REQUESTED', 'QUOTED'].includes(request.status)) {
         throw new BadRequestException(`This request is already ${request.status.toLowerCase().replace('_', ' ')}`);
       }
+      if (request.testingRequestId) await assertSampleTransport(tx, request.testingRequestId, requesterId);
       await tx.transportQuoteRound.updateMany({
         where: { requestId: dto.requestId, status: 'CURRENT' },
         data: { status: 'WITHDRAWN', respondedAt: new Date(), respondedById: requesterId },

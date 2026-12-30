@@ -131,6 +131,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PUT | `/settings/admin/commodity-prices` | Settings | Staff: ADMIN |
 | DELETE | `/settings/admin/commodity-prices/:commodity` | Settings | Staff: ADMIN |
 | GET | `/testing/agencies` | Testing | Public / token |
+| GET | `/testing/agencies/:userId` | Testing | Public / token |
 | POST | `/testing/register` | Testing | APPROVED account |
 | GET | `/testing/my-agency` | Testing | Any logged-in session (read) |
 | PATCH | `/testing/my-agency` | Testing | APPROVED account |
@@ -155,11 +156,15 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PATCH | `/testing/requests/:id/status` | Testing | APPROVED account |
 | POST | `/testing/requests/:id/report` | Testing | APPROVED account |
 | POST | `/testing/requests/:id/report-file` | Testing | APPROVED account |
+| GET | `/testing/requests/:id/reports` | Testing | Any logged-in session (read) |
+| GET | `/testing/requests/:id/reports/:version/file` | Testing | Any logged-in session (read) |
+| POST | `/testing/lab/requests/:id/report/corrections` | Testing | APPROVED account |
 | GET | `/testing/requests/:id/report-file` | Testing | Any logged-in session (read) |
 | GET | `/testing/admin/all` | Testing | Staff: ADMIN |
 | PATCH | `/testing/admin/:id/active` | Testing | Staff: ADMIN |
 | PATCH | `/testing/admin/:id/verify` | Testing | Staff: ADMIN |
 | GET | `/transport/providers` | Transport | Public / token |
+| GET | `/transport/providers/:userId` | Transport | Public / token |
 | POST | `/transport/register` | Transport | APPROVED account |
 | GET | `/transport/my-provider` | Transport | Any logged-in session (read) |
 | PATCH | `/transport/my-provider` | Transport | APPROVED account |
@@ -262,10 +267,14 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | `POST /testing/requests/for-product`, `POST /testing/requests/:id/cancel` | Approved buyer (not the listing owner). Cancel by the requester while AWAITING_SELLER, REQUESTED, QUOTED, QUOTE_REJECTED or QUOTE_EXPIRED (an open quotation is withdrawn). |
 | `GET /testing/seller/requests[/:id]`, `POST …/accept`, `POST …/reject` | Seller roles (FARMER, TRADER, MILLER, EXPORTER), only requests on their own listings (writes need an APPROVED account). Response is an explicit allow-list with no fee/payment/quotation/report fields. |
 | `GET /testing/lab/requests/:id/quote-draft`, `POST …/quote`, `POST …/decline` | TESTING_AGENCY, only requests assigned to the caller and already forwarded by the seller (writes need an APPROVED account). Draft pre-fills the lab's own indicative prices. |
+| Sample arrangement (`sampleArrangedBy`, `sampleMethod`, `sampleTransporterId`) | Set by the requester when creating a request; shown to the requester, seller and assigned lab. A transporter may only be named when the requester arranges a transport service. It is a preference: nothing is booked and the transporter is not told. |
+| Sample transport (`testingRequestId` on a transport request) | Created only by the party who arranges the sample (requester or assigned lab), only when a transport service was chosen and the quotation is approved. One active request per test. The requester and lab see its reference, transporter and progress; the seller sees the transporter and progress; the transporter sees the test number, product and laboratory. Prices, quotes, driver details and disputes stay with the two parties of the transport request. |
 | `POST /testing/requests/:id/quote/approve`, `…/quote/reject` | Requesting buyer only (APPROVED account). Approve sets `fee` to the quoted total and moves the request to ASSIGNED. |
 | `GET /testing/requests/:id/quotes` | Requester, quoting lab, admin/moderator. **Never the seller** (404). |
 | `POST /testing/requests` (direct, from the Testing page) | Any APPROVED user. Milestone 5: no formula fee (lab quotes), and a listing owned by someone else is refused (use the product-page flow so the seller confirms). |
 | `POST /testing/lab/requests/:id/results` | TESTING_AGENCY, own request, only while SAMPLE_COLLECTED / IN_PROGRESS. Report submission for seller-confirmed requests needs a result for every test. |
+| `GET /testing/requests/:id/reports`, `GET …/reports/:version/file` | Requester, issuing lab, admin/moderator: every submitted version. **Never the seller** (404); a seller only gets the latest shared results and `…/report-file`. Nothing is returned while the report is a draft. |
+| `POST /testing/lab/requests/:id/report/corrections` | TESTING_AGENCY, own COMPLETED request, reason required. Adds a version; submitted versions can never be changed or deleted (database trigger). |
 | `POST /testing/requests/:id/share` | Requesting buyer only. Opt-in (default off) to let the seller see results; the seller can then also download the report file (`GET …/report-file`) once COMPLETED. |
 | `GET /testing/requests/:id/history` | Requester, listing seller (quotation steps removed, quote statuses collapsed to REQUESTED), assigned lab (only from the point it was forwarded), admin/moderator. |
 | Lab endpoints (`requests/my?role=agency`, status, report, upload) | AWAITING_SELLER and SELLER_REJECTED requests are hidden from the lab (404). |

@@ -13,7 +13,7 @@ describe('TestingService — permanent lab report files', () => {
 
   beforeEach(async () => {
     row = { id: 't1', requesterId: 'buyer-1', agencyId: 'lab-1', status: 'IN_PROGRESS', reportFileKey: null };
-    prisma = { testingRequest: { findUnique: jest.fn().mockImplementation(() => Promise.resolve(row)), update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...row, ...data })) } };
+    prisma = { testingRequest: { findUnique: jest.fn().mockImplementation(() => Promise.resolve(row)), update: jest.fn().mockImplementation(({ data }: any) => Promise.resolve({ ...row, ...data })) }, testingReport: { create: jest.fn() }, $transaction: (fn: any) => fn(prisma) };
     storage = { getPresignedUrl: jest.fn().mockResolvedValue('https://signed/x'), putObject: jest.fn(), deleteObject: jest.fn() };
     const ref = await Test.createTestingModule({
       providers: [TestingService, { provide: PrismaService, useValue: prisma }, { provide: NotificationsService, useValue: { notify: jest.fn() } }, { provide: StorageService, useValue: storage }],
@@ -23,7 +23,7 @@ describe('TestingService — permanent lab report files', () => {
 
   it('upload stores the permanent key + original name (not a link)', async () => {
     await service.uploadReportFile('t1', 'lab-1', { filename: 'lab-reports/lab-report-1.pdf', originalname: 'Result.pdf' });
-    expect(prisma.testingRequest.update).toHaveBeenCalledWith({ where: { id: 't1' }, data: { reportFileKey: 'lab-reports/lab-report-1.pdf', reportFileName: 'Result.pdf' } });
+    expect(prisma.testingRequest.update).toHaveBeenCalledWith({ where: { id: 't1', status: 'IN_PROGRESS' }, data: { reportFileKey: 'lab-reports/lab-report-1.pdf', reportFileName: 'Result.pdf' } });
   });
 
   it('upload: needs a file, the right agency, and an open request', async () => {

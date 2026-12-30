@@ -32,6 +32,16 @@ describe('lab request reference + idempotency', () => {
     await expect(svc.createRequest('buyer', { agencyId: 'lab', productId: 'p-own', servicesRequested: ['MOISTURE'] } as any)).resolves.toBeDefined();
   });
 
+  it('records the sample arrangement and needs a collection address unless the requester brings the sample', async () => {
+    const { svc } = setup(); const base = { agencyId: 'lab', servicesRequested: ['MOISTURE'] };
+    await expect(svc.createRequest('buyer', { ...base, sampleArrangedBy: 'LAB', sampleMethod: 'SELF' } as any)).rejects.toThrow(/collected from/);
+    await expect(svc.createRequest('buyer', { ...base, sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleLocation: ' ' } as any)).rejects.toThrow(/collected from/);
+    const a: any = await svc.createRequest('buyer', { ...base, sampleArrangedBy: 'LAB', sampleMethod: 'SELF', sampleLocation: 'Godown 4' } as any);
+    expect(a).toMatchObject({ sampleArrangedBy: 'LAB', sampleMethod: 'SELF', sampleLocation: 'Godown 4' });
+    await expect(svc.createRequest('buyer', { ...base, sampleArrangedBy: 'REQUESTER', sampleMethod: 'SELF' } as any)).resolves.toMatchObject({ sampleArrangedBy: 'REQUESTER' });
+    await expect(svc.createRequest('buyer', { ...base, sampleMethod: 'SELF' } as any)).rejects.toThrow(BadRequestException);
+  });
+
   it('numbers are unique per request', async () => {
     const { svc } = setup();
     const a: any = await svc.createRequest('buyer', { agencyId: 'lab', servicesRequested: ['MOISTURE'] } as any);

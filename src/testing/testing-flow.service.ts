@@ -8,6 +8,8 @@ import { recordAudit } from '../common/utils/audit.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { destination } from '../notifications/destinations';
 import { cropCategoryFor } from './crop-category.util';
+import { SAMPLE_TRANSPORTER, SampleArrangementDto, resolveSampleArrangement } from './sample-arrangement.util';
+import { SAMPLE_TRANSPORT, sellerTransport } from './sample-transport.util';
 import { sellerSafeStatus, sellerSafeEvents } from './testing-status.util';
 
 // Milestone 3 — buyer asks for a quality test on a specific listing.
@@ -17,7 +19,7 @@ import { sellerSafeStatus, sellerSafeEvents } from './testing-status.util';
 // Nothing here ever returns a laboratory price to the seller: the seller views are
 // built by `sellerView()` from an explicit allow-list, never by spreading the row.
 
-export class CreateProductTestDto {
+export class CreateProductTestDto extends SampleArrangementDto {
   @IsUUID() productId: string;
   @IsUUID() cropId: string;
   @IsOptional() @IsUUID() stageId?: string;
@@ -103,7 +105,7 @@ export class TestingFlowService {
     if (byLab.size) {
       const labs = await this.prisma.testingAgencyProfile.findMany({ where: { userId: { in: [...byLab.keys()] }, isActive: true } });
       out.labs = labs.map((l: any) => ({
-        agencyId: l.userId, name: l.name, city: l.city, province: l.province, isVerified: l.isVerified, rating: l.rating,
+        agencyId: l.userId, name: l.name, city: l.city, province: l.province, sampleAddress: l.sampleAddress ?? null, isVerified: l.isVerified, rating: l.rating,
         metrics: [...byLab.get(l.userId)!.values()],
       })).sort((a: any, b: any) => Number(b.isVerified) - Number(a.isVerified) || b.metrics.length - a.metrics.length);
     }
@@ -133,6 +135,7 @@ export class TestingFlowService {
     const stage = dto.stageId ? crop.stages.find((s: any) => s.id === dto.stageId) : null;
     if (dto.stageId && !stage) throw new BadRequestException('That stage does not belong to this crop');
 
+    const arrangement = await resolveSampleArrangement(this.prisma, dto);
     const snapshot = {
       name: product.name, variety: product.riceDetails?.variety ?? null, category: product.category, crop: crop.name,
       unit: product.unit, listedQuantity: product.quantity, listingRef: product.id, city: product.locationCity,
@@ -145,6 +148,7 @@ export class TestingFlowService {
           cropId: crop.id, stageName: stage?.name ?? product.riceDetails?.stage ?? null,
           servicesRequested: chosen.map((m: any) => m.name), requestedMetrics: chosen,
           productSnapshot: snapshot, sampleLocation: dto.sampleLocation, scheduledDate: when,
+          ...arrangement,
           proposedLocation: dto.sampleLocation, proposedDate: when, notes: dto.notes,
           shareResultsWithSeller: !!dto.shareResultsWithSeller, resultsSharedAt: dto.shareResultsWithSeller ? new Date() : null,
           fee: 0, // the laboratory's quotation (Milestone 4) replaces the old formula
@@ -174,16 +178,18 @@ export class TestingFlowService {
       metrics: (r.requestedMetrics ?? []).map((m: any) => ({ name: m.name, unit: m.unit ?? null })),
       buyer: { name: nameOf(r.requester), city: r.requester?.profile?.city ?? null },
       laboratory: r.agency ? { name: r.agency.name, city: r.agency.city } : null,
+      sampleArrangement: r.sampleArrangedBy ? { arrangedBy: r.sampleArrangedBy, method: r.sampleMethod, transporter: r.sampleTransporter?.companyName ?? null } : null,
+      sampleTransport: sellerTransport(r.transportRequests),
       proposed: { location: r.proposedLocation, date: r.proposedDate },
       confirmed: r.sellerRespondedAt && r.status !== 'SELLER_REJECTED' ? { location: r.sampleLocation, date: r.scheduledDate, availableQty: r.sellerAvailableQty, note: r.sellerNote } : null,
       rejectReason: r.status === 'SELLER_REJECTED' ? r.sellerRejectReason : null,
       buyerNotes: r.notes ?? null,
       // Milestone 4B: results only when the buyer opted in and the lab has submitted. Never fees, quotes or the report notes.
       resultsShared: !!r.shareResultsWithSeller,
-      results: r.shareResultsWithSeller && r.status === 'COMPLETED' ? { completedAt: r.completedAt ?? null, hasReportFile: !!r.reportFileKey, metrics: (r.results ?? []).map((x: any) => ({ name: x.name, unit: x.unit ?? null, value: x.value, remark: x.remark ?? null })) } : null,
+      results: r.shareResultsWithSeller && r.status === 'COMPLETED' ? { completedAt: r.completedAt ?? null, hasReportFile: !!r.reportFileKey, version: r._count?.reports || 1, metrics: (r.results ?? []).map((x: any) => ({ name: x.name, unit: x.unit ?? null, value: x.value, remark: x.remark ?? null })) } : null,
     };
   }
-  private readonly sellerInclude = { requester: { select: { profile: { select: { fullName: true, city: true } } } }, agency: { select: { name: true, city: true } } };
+  private readonly sellerInclude = { _count: { select: { reports: true } }, requester: { select: { profile: { select: { fullName: true, city: true } } } }, agency: { select: { name: true, city: true } }, sampleTransporter: SAMPLE_TRANSPORTER, transportRequests: SAMPLE_TRANSPORT };
 
   async sellerList(sellerId: string) {
     const rows = await this.prisma.testingRequest.findMany({ where: { sellerId }, include: this.sellerInclude, orderBy: { createdAt: 'desc' } });

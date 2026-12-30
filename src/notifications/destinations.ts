@@ -39,7 +39,7 @@ export const ROUTE_TABS: Record<string, string[]> = {
   '/warehouse-portal': ['overview', 'invoices', 'gateout', 'listing', 'review'],
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
   '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'settings', 'security'],
-  '/testing-portal': ['requests', 'services', 'review'],
+  '/testing-portal': ['requests', 'transport', 'services', 'review'],
   '/transport-portal': [],
 };
 

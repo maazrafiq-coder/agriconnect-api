@@ -29,6 +29,21 @@ export function resultsComplete(request: { requestedMetrics?: any; results?: any
   return wanted.length > 0 && wanted.every((m) => got.some((r) => r.metricId === m.id && String(r.value ?? '').trim() !== ''));
 }
 
+// Checks the entered values against the requested tests and returns the rows that are stored (used by saves and corrections).
+export function buildResultRows(wanted: any[], lines: ResultLineDto[]) {
+  const seen = new Set<string>();
+  return lines.map((x) => {
+    const m = wanted.find((w) => w.id === x.metricId);
+    if (!m) throw new BadRequestException('A result was given for a test that was not requested');
+    if (seen.has(x.metricId)) throw new BadRequestException(`${m.name} appears twice`);
+    seen.add(x.metricId);
+    const value = String(x.value ?? '').trim();
+    if (!value) throw new BadRequestException(`Enter a value for ${m.name}`);
+    if (m.valueType === 'QUANTITATIVE' && !Number.isFinite(Number(value))) throw new BadRequestException(`${m.name} must be a number`);
+    return { metricId: m.id, name: m.name, unit: m.unit ?? null, valueType: m.valueType ?? null, value, remark: x.remark?.trim() || null };
+  });
+}
+
 @Injectable()
 export class TestingResultsService {
   constructor(private readonly prisma: PrismaService, private readonly notifications: NotificationsService) {}
@@ -48,17 +63,7 @@ export class TestingResultsService {
     if (!Array.isArray(r.requestedMetrics)) throw new BadRequestException('This request pre-dates structured results. Use the report notes instead.');
     if (!WORKING.includes(r.status)) throw new BadRequestException('Results can be entered once the sample is collected and until the report is submitted');
     const wanted: any[] = r.requestedMetrics;
-    const seen = new Set<string>();
-    const rows = (dto.results ?? []).map((x) => {
-      const m = wanted.find((w) => w.id === x.metricId);
-      if (!m) throw new BadRequestException('A result was given for a test that was not requested');
-      if (seen.has(x.metricId)) throw new BadRequestException(`${m.name} appears twice`);
-      seen.add(x.metricId);
-      const value = String(x.value ?? '').trim();
-      if (!value) throw new BadRequestException(`Enter a value for ${m.name}`);
-      if (m.valueType === 'QUANTITATIVE' && !Number.isFinite(Number(value))) throw new BadRequestException(`${m.name} must be a number`);
-      return { metricId: m.id, name: m.name, unit: m.unit ?? null, valueType: m.valueType ?? null, value, remark: x.remark?.trim() || null };
-    });
+    const rows = buildResultRows(wanted, dto.results ?? []);
     const done = await this.prisma.testingRequest.updateMany({ where: { id, agencyId: labId, status: { in: WORKING as any } }, data: { results: rows, resultsSavedAt: new Date() } });
     if (!done.count) throw new BadRequestException('This request changed. Refresh and try again.');
     const lab = await this.labName(labId);
