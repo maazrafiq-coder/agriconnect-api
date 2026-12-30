@@ -147,8 +147,8 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/testing/requests/:id/share` | Testing | APPROVED account |
 | GET | `/testing/requests/:id/quotes` | Testing | Any logged-in session (read) |
 | GET | `/testing/requests/:id/history` | Testing | Any logged-in session (read) |
-| GET | `/testing/seller/requests` | Testing | Staff: SELLER |
-| GET | `/testing/seller/requests/:id` | Testing | Staff: SELLER |
+| GET | `/testing/seller/requests` | Testing | Staff: FARMER, TRADER, MILLER, EXPORTER |
+| GET | `/testing/seller/requests/:id` | Testing | Staff: FARMER, TRADER, MILLER, EXPORTER |
 | POST | `/testing/seller/requests/:id/accept` | Testing | APPROVED account |
 | POST | `/testing/seller/requests/:id/reject` | Testing | APPROVED account |
 | GET | `/testing/requests/my` | Testing | Any logged-in session (read) |
@@ -260,7 +260,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 |---|---|
 | `GET /testing/product-options/:productId` | Any signed-in user. Labs and metrics only, never prices. |
 | `POST /testing/requests/for-product`, `POST /testing/requests/:id/cancel` | Approved buyer (not the listing owner). Cancel by the requester while AWAITING_SELLER, REQUESTED, QUOTED, QUOTE_REJECTED or QUOTE_EXPIRED (an open quotation is withdrawn). |
-| `GET /testing/seller/requests[/:id]`, `POST …/accept`, `POST …/reject` | SELLER, only requests on their own listings (writes need an APPROVED account). Response is an explicit allow-list with no fee/payment/quotation/report fields. |
+| `GET /testing/seller/requests[/:id]`, `POST …/accept`, `POST …/reject` | Seller roles (FARMER, TRADER, MILLER, EXPORTER), only requests on their own listings (writes need an APPROVED account). Response is an explicit allow-list with no fee/payment/quotation/report fields. |
 | `GET /testing/lab/requests/:id/quote-draft`, `POST …/quote`, `POST …/decline` | TESTING_AGENCY, only requests assigned to the caller and already forwarded by the seller (writes need an APPROVED account). Draft pre-fills the lab's own indicative prices. |
 | `POST /testing/requests/:id/quote/approve`, `…/quote/reject` | Requesting buyer only (APPROVED account). Approve sets `fee` to the quoted total and moves the request to ASSIGNED. |
 | `GET /testing/requests/:id/quotes` | Requester, quoting lab, admin/moderator. **Never the seller** (404). |
