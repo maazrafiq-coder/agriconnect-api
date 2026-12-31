@@ -44,6 +44,7 @@ import { UsersController } from '../../users/users.controller';
 import { WarehouseController } from '../../warehouse/warehouse.controller';
 import { StockController } from '../../stock/stock.controller';
 import { InstitutionsAdminController, InstitutionsController } from '../../institutions/institutions.controller';
+import { InsuranceAdminController, InsuranceController, InsurerController } from '../../insurance/insurance.controller';
 import { AuctionAwardsController, AuctionDepositsController, AuctionsAdminController, AuctionsController, LotCertificatesController, QualityCasesController } from '../../auctions/auctions.controller';
 import { BankController, LoansAdminController, LoansController, WarehousePledgesController } from '../../loans/loans.controller';
 
@@ -53,7 +54,7 @@ const CONTROLLERS: any[] = [
   SettingsController, TestingController, TransportController, UsersController, WarehouseController,
   TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController, LabInvoicesController, PaymentProofsController,
   StockController, InstitutionsController, InstitutionsAdminController, LoansController, BankController, WarehousePledgesController, LoansAdminController,
-  AuctionsAdminController, AuctionAwardsController, QualityCasesController, AuctionDepositsController, LotCertificatesController, AuctionsController,
+  AuctionsAdminController, AuctionAwardsController, QualityCasesController, InsuranceAdminController, InsuranceController, InsurerController, AuctionDepositsController, LotCertificatesController, AuctionsController,
 ];
 
 // "<ControllerName> <METHOD> <handlerName>" - reviewed exceptions.

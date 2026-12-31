@@ -9,7 +9,7 @@ import { LoanApplicationsService } from './loan-applications.service';
 import { LoansService } from './loans.service';
 import { LoanPledgesService } from './loan-pledges.service';
 import {
-  AcceptAgreementDto, ApproveApplicationDto, ChargeEntryDto, ConfirmDisbursementDto, DisputeDto, EligibilityDto, EwrDto, NoteDto, PartialReleaseDto, PaymentDto, PrepareDisbursementDto, ProductStatusDto, SaveApplicationDto,
+  AcceptAgreementDto, ApproveApplicationDto, ChargeEntryDto, ConfirmDisbursementDto, DisputeDto, EligibilityDto, EwrDto, LoanInsuranceDto, NoteDto, PartialReleaseDto, PaymentDto, PrepareDisbursementDto, ProductStatusDto, SaveApplicationDto,
   SaveProductDto, SettlementDto, SubmitApplicationDto, UploadLoanDocumentDto, VerifyPaymentDto, WaiverDto, WarehouseAccreditationDto,
 } from './loans.dto';
 
@@ -109,6 +109,7 @@ export class BankController {
   @Get('loans/:id/draft-schedule') draft(@CurrentUser('id') u: string, @Param('id') id: string, @Query('date') date?: string) { return this.loans.draft(u, id, date); }
   @Post('loans/:id/disbursement') prepare(@CurrentUser('id') u: string, @Param('id') id: string, @Body() dto: PrepareDisbursementDto) { return this.loans.prepareDisbursement(u, id, dto); }
   @Post('loans/:id/disbursement/confirm') confirm(@CurrentUser('id') u: string, @Param('id') id: string, @Body() dto: ConfirmDisbursementDto) { return this.loans.confirmDisbursement(u, id, dto); }
+  @Put('loans/:id/insurance') insurance(@CurrentUser('id') u: string, @Param('id') id: string, @Body() dto: LoanInsuranceDto) { return this.loans.updateInsurance(u, id, dto); }
   @Post('loans/:id/cancel') cancel(@CurrentUser('id') u: string, @Param('id') id: string, @Body() dto: NoteDto) { return this.loans.cancel(u, id, dto.note); }
   @Post('loans/:id/payments') @UseInterceptors(FileInterceptor('file'))
   recordPayment(@CurrentUser('id') u: string, @Param('id') id: string, @Body() dto: PaymentDto, @UploadedFile() file: any, @Headers('idempotency-key') key?: string) { return this.loans.recordPayment(u, id, dto, file, cleanKey(key)); }

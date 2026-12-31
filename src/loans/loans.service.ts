@@ -17,7 +17,7 @@ import { pdfDate, renderPdfDocument } from '../common/pdf/pdf.util';
 import { ApprovedTerms, LoanApplicationsService, words } from './loan-applications.service';
 import { LoanPledgesService } from './loan-pledges.service';
 import {
-  ChargeEntryDto, ConfirmDisbursementDto, DisputeDto, PaymentDto, PrepareDisbursementDto, SettlementDto, VerifyPaymentDto, WaiverDto,
+  ChargeEntryDto, ConfirmDisbursementDto, DisputeDto, LoanInsuranceDto, PaymentDto, PrepareDisbursementDto, SettlementDto, VerifyPaymentDto, WaiverDto,
 } from './loans.dto';
 import { addMonths, allocate, balances, Balances, checkSchedule, checkSplit, dateOnly, daysBetween, dec, Dec, draftSchedule, money, pkr, scheduleState, todayPk } from './loan-math.util';
 
@@ -25,6 +25,7 @@ type Tx = Prisma.TransactionClient;
 const OPEN: LoanStatus[] = ['ACTIVE', 'DEFAULTED'];
 const DECIDERS: InstitutionMemberRole[] = ['APPROVER', 'MANAGER'];
 const n = (v: any) => (v == null ? null : Number(v));
+const ymd = (d: Date) => d.toISOString().slice(0, 10);
 const COMPONENTS = [['PRINCIPAL', 'principal'], ['MARKUP', 'markup'], ['CHARGES', 'charges']] as const;
 
 @Injectable()
@@ -86,10 +87,11 @@ export class LoansService {
     const date = dateOnly(dto.date);
     if (date > todayPk()) throw new BadRequestException('The disbursement date cannot be in the future. Record it after the money has been sent.');
     if (date < todayPk(app.acceptedAt!)) throw new BadRequestException('The disbursement date cannot be before the borrower accepted the agreement.');
-    if (t.insuranceRequired && !dto.insuranceReference?.trim()) throw new BadRequestException('This loan requires insurance. Enter the policy number you checked.');
     if (!dto.schedule?.length && t.repaymentType === 'CUSTOM') throw new BadRequestException('Enter the repayment schedule for this loan.');
     const schedule = dto.schedule?.length ? checkSchedule(dto.schedule, loan.principal, date) : this.suggest(loan, app, date);
     this.withinTerms(schedule, loan, app, t, date);
+    const maturity = schedule[schedule.length - 1].dueDate;
+    const cover = await this.cover(app, dto, t.insuranceRequired, date, maturity, 'the last repayment');
     await this.prisma.$transaction(async (tx) => {
       await this.lock(tx, loanId, ['AWAITING_DISBURSEMENT', 'DISBURSEMENT_PREPARED']);
       const pledge = await tx.loanPledge.findUniqueOrThrow({ where: { applicationId: app.id } });
@@ -99,13 +101,53 @@ export class LoansService {
       await tx.loan.update({
         where: { id: loanId },
         data: {
-          status: 'DISBURSEMENT_PREPARED', disbursementDate: date, disbursementReference: dto.reference.trim(), disbursementMethod: dto.method.trim(), insuranceReference: dto.insuranceReference?.trim() || null,
-          disbursementPreparedById: userId, disbursementPreparedAt: new Date(), startDate: date, maturityDate: schedule[schedule.length - 1].dueDate,
+          status: 'DISBURSEMENT_PREPARED', disbursementDate: date, disbursementReference: dto.reference.trim(), disbursementMethod: dto.method.trim(), ...cover,
+          disbursementPreparedById: userId, disbursementPreparedAt: new Date(), startDate: date, maturityDate: maturity,
         },
       });
       await this.applications.event(tx, app.id, 'DISBURSEMENT_PREPARED', 'BANK', userId, null, { reference: dto.reference.trim() });
     });
     await this.tellApprovers(loan, userId, 'Disbursement waiting for your confirmation', `${loan.loanNumber}: ${pkr(+loan.principal)}`);
+    return this.getForBank(userId, loanId);
+  }
+
+  /**
+   * The cover a loan relies on: a policy bought through eInsurance and linked to this application, or a policy from
+   * elsewhere that the bank checked itself. Either way it must run until `until`.
+   */
+  private async cover(app: { id: string; receiptId: string }, dto: LoanInsuranceDto, required: boolean, from: Date, until: Date, untilName: string) {
+    if (dto.insurancePolicyId) {
+      const p = await this.prisma.insurancePolicy.findUnique({ where: { id: dto.insurancePolicyId } });
+      if (!p || p.loanApplicationId !== app.id || p.receiptId !== app.receiptId) throw new BadRequestException('This insurance policy is not linked to this loan.');
+      if (p.status !== 'ACTIVE') throw new BadRequestException(`This insurance policy is ${words(p.status)}. The insurer must issue it first.`);
+      const pledge = await this.prisma.loanPledge.findUnique({ where: { applicationId: app.id }, select: { quantityTons: true } });
+      if (pledge && p.quantityTons.lt(pledge.quantityTons)) throw new BadRequestException(`This policy covers ${p.quantityTons} tons, but ${pledge.quantityTons} tons are pledged.`);
+      if (p.coverFrom > from) throw new BadRequestException(`This policy only starts on ${ymd(p.coverFrom)}.`);
+      if (p.coverTo < until) throw new BadRequestException(`This policy ends on ${ymd(p.coverTo)}, before ${untilName} (${ymd(until)}).`);
+      return { insurancePolicyId: p.id, insuranceReference: p.policyNumber, insuranceValidUntil: p.coverTo };
+    }
+    const reference = dto.insuranceReference?.trim();
+    if (!reference) {
+      if (required) throw new BadRequestException('This loan requires insurance. Choose the linked policy, or enter the policy you checked.');
+      return { insurancePolicyId: null, insuranceReference: null, insuranceValidUntil: null };
+    }
+    if (!dto.insuranceValidUntil) throw new BadRequestException('Enter the date this insurance policy ends.');
+    const ends = dateOnly(dto.insuranceValidUntil);
+    if (ends < until) throw new BadRequestException(`This policy ends on ${ymd(ends)}, before ${untilName} (${ymd(until)}).`);
+    return { insurancePolicyId: null, insuranceReference: reference, insuranceValidUntil: ends };
+  }
+
+  /** Renewed or replacement cover on a running loan. The earlier policy stays in the history. */
+  async updateInsurance(userId: string, loanId: string, dto: LoanInsuranceDto) {
+    const { m, loan, app } = await this.bankLoan(userId, loanId);
+    const today = todayPk();
+    const cover = await this.cover(app, dto, true, today, today, 'today');
+    await this.prisma.$transaction(async (tx) => {
+      const l = await this.lock(tx, loanId, OPEN);
+      await tx.loan.update({ where: { id: loanId }, data: cover });
+      await this.applications.event(tx, app.id, 'INSURANCE_UPDATED', 'BANK', userId, null, { from: l.insuranceReference, to: cover.insuranceReference, validUntil: ymd(cover.insuranceValidUntil!) });
+    });
+    await this.notifications.notify(this.applications.toBorrower(app, 'Insurance recorded on your loan', `${m.institution.name}, ${loan.loanNumber}: policy ${cover.insuranceReference}, valid until ${ymd(cover.insuranceValidUntil!)}.`));
     return this.getForBank(userId, loanId);
   }
 
@@ -129,6 +171,7 @@ export class LoansService {
       const l = await this.lock(tx, loanId, ['DISBURSEMENT_PREPARED']);
       this.twoPeople(l.disbursementPreparedById, userId);
       if (+new Date(dto.preparedAt) !== +l.disbursementPreparedAt!) throw new ConflictException('The disbursement details changed while you were reading them. Check them again.');
+      if (l.insurancePolicyId && (await tx.insurancePolicy.findUniqueOrThrow({ where: { id: l.insurancePolicyId } })).status !== 'ACTIVE') throw new BadRequestException('The insurance policy for this loan is no longer active. Enter the disbursement again with valid insurance.');
       const schedule = this.rows(await tx.loanScheduleItem.findMany({ where: { loanId } }));
       const sum = (k: 'markup' | 'charges') => schedule.reduce((s, r) => s.add(r[k]), dec(0));
       const base = { effectiveOn: l.disbursementDate!, reference: l.disbursementReference };
@@ -431,7 +474,7 @@ export class LoansService {
 
   // ─── VIEWS ────────────────────────────────────────────────────────────────
   private static readonly listInclude = {
-    entries: true, schedule: { orderBy: { number: 'asc' as const } }, institution: { select: { id: true, name: true } },
+    entries: true, schedule: { orderBy: { number: 'asc' as const } }, institution: { select: { id: true, name: true } }, insurancePolicy: { select: { status: true } },
     application: { select: { id: true, applicationNumber: true, productSnapshot: true, approvedTerms: true, approvedTenureMonths: true, collateralTons: true, receipt: LoanApplicationsService.include.receipt, pledge: { select: { status: true, quantityTons: true } } } },
     borrower: { select: { role: true, profile: { select: { fullName: true, businessName: true, city: true } } } },
     _count: { select: { disputes: { where: { status: 'OPEN' as const } }, payments: { where: { status: 'REPORTED' as const } } } },
@@ -461,11 +504,13 @@ export class LoansService {
   }
 
   private summaryView(l: any) {
-    const { entries, schedule, application, disbursementPreparedById, disbursementConfirmedById, settlementPreparedById, settlementConfirmedById, settlementS3Key, _count, ...rest } = l;
+    const { entries, schedule, application, disbursementPreparedById, disbursementConfirmedById, settlementPreparedById, settlementConfirmedById, settlementS3Key, _count, insurancePolicy, ...rest } = l;
     const terms = application.approvedTerms as ApprovedTerms;
     return {
       ...rest, principal: n(l.principal), ...this.figures(l), openDisputes: _count?.disputes ?? 0, paymentsToVerify: _count?.payments ?? 0,
       applicationNumber: application.applicationNumber, productName: (application.productSnapshot as any)?.name, structure: terms?.structure, terms, tenureMonths: application.approvedTenureMonths,
+      // A running loan whose required cover has ended or was cancelled. The bank decides what to do; nothing changes by itself.
+      insuranceMissing: !!terms?.insuranceRequired && OPEN.includes(l.status) && (!l.insuranceValidUntil || l.insuranceValidUntil < todayPk() || (!!insurancePolicy && insurancePolicy.status !== 'ACTIVE')),
       receipt: application.receipt, pledge: application.pledge && { status: application.pledge.status, quantityTons: n(application.pledge.quantityTons) },
     };
   }
@@ -475,7 +520,10 @@ export class LoansService {
       where: { id: loanId }, include: { ...LoansService.listInclude, payments: { orderBy: { createdAt: 'desc' }, include: { documents: { where: { removedAt: null } } } }, disputes: { orderBy: { createdAt: 'desc' } } },
     });
     const { payments, disputes, ...loan } = l;
+    // Only what a bank needs to rely on the cover: no premium, no claim details.
+    const policies = await this.prisma.insurancePolicy.findMany({ where: { loanApplicationId: l.applicationId }, orderBy: { createdAt: 'desc' }, include: { institution: { select: { name: true } } } });
     return {
+      insurancePolicies: policies.map((p) => ({ id: p.id, policyNumber: p.policyNumber, applicationNumber: p.applicationNumber, insurer: p.institution.name, status: p.status, sumInsured: n(p.sumInsured), quantityTons: n(p.quantityTons), coverFrom: p.coverFrom, coverTo: p.coverTo })),
       ...this.summaryView(loan),
       preparedByMe: !!viewerId && l.disbursementPreparedById === viewerId, settlementPreparedByMe: !!viewerId && l.settlementPreparedById === viewerId,
       payments: payments.map((p: any) => ({

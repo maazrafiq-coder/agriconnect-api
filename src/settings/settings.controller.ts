@@ -16,13 +16,14 @@ export class SettingsController {
   // GET /settings/admin — current fee + all commodity prices
   @Get()
   async getAll() {
-    const [platformFeePct, commodityPrices, orderAcceptanceRequired, eloanEnabled] = await Promise.all([
+    const [platformFeePct, commodityPrices, orderAcceptanceRequired, eloanEnabled, einsuranceEnabled] = await Promise.all([
       this.settings.getPlatformFeePct(),
       this.settings.listCommodityPrices(),
       this.settings.getOrderAcceptanceRequired(),
       this.settings.getEloanEnabled(),
+      this.settings.getEinsuranceEnabled(),
     ]);
-    return { platformFeePct, commodityPrices, orderAcceptanceRequired, eloanEnabled };
+    return { platformFeePct, commodityPrices, orderAcceptanceRequired, eloanEnabled, einsuranceEnabled };
   }
 
   // PUT /settings/admin/platform-fee  { platformFeePct }
@@ -41,6 +42,12 @@ export class SettingsController {
   @Put('eloan')
   setEloan(@CurrentUser('id') adminId: string, @Body('enabled') enabled: boolean) {
     return this.settings.setEloanEnabled(enabled, adminId);
+  }
+
+  // PUT /settings/admin/einsurance  { enabled: boolean } - switches the eInsurance service on or off for new applications
+  @Put('einsurance')
+  setEinsurance(@CurrentUser('id') adminId: string, @Body('enabled') enabled: boolean) {
+    return this.settings.setEinsuranceEnabled(enabled, adminId);
   }
 
   // PUT /settings/admin/commodity-prices  { commodity, pricePerTon }

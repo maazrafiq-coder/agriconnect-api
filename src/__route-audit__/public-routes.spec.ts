@@ -72,6 +72,8 @@ const EXPECTED_PUBLIC = [
   'GET /loans/products',
   // eAuction: published auctions with bidder numbers only (no names, no reserve price); ':id/stream' is the live feed of ':id/live'
   'GET /auctions', 'GET /auctions/:id', 'GET /auctions/:id/bids', 'GET /auctions/:id/live', 'GET /auctions/:id/stream',
+  // eInsurance: published insurer products (no payment details, no applicants)
+  'GET /insurance/products',
   // probes
   'GET /health', 'GET /health/live', 'GET /health/ready',
 ];

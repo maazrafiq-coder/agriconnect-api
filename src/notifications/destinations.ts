@@ -21,7 +21,8 @@
 
 export type EntityType =
   | 'offer' | 'order' | 'transport' | 'testing' | 'booking' | 'invoice'
-  | 'grn' | 'receipt' | 'gateout' | 'lien' | 'listing' | 'kyc' | 'clarification' | 'message' | 'loan' | 'institution' | 'auction' | 'award' | 'qualitycase';
+  | 'grn' | 'receipt' | 'gateout' | 'lien' | 'listing' | 'kyc' | 'clarification' | 'message' | 'loan' | 'institution' | 'auction' | 'award' | 'qualitycase'
+  | 'insurancequote' | 'insurancepolicy' | 'insuranceclaim';
 
 export interface Destination {
   link: string;
@@ -33,16 +34,18 @@ export interface Destination {
 
 // Known frontend routes and the tabs each dashboard understands.
 export const ROUTE_TABS: Record<string, string[]> = {
-  '/buyer': ['overview', 'saved', 'offers', 'orders', 'messages', 'testing', 'transport', 'warehouse', 'auctions'],
-  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse', 'testing', 'loans', 'auctions'],
+  '/buyer': ['overview', 'saved', 'offers', 'orders', 'messages', 'testing', 'transport', 'warehouse', 'auctions', 'insurance'],
+  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse', 'testing', 'loans', 'auctions', 'insurance'],
   '/warehouse': ['browse', 'bookings', 'receipts'],
   '/warehouse-portal': ['overview', 'invoices', 'gateout', 'pledges', 'listing', 'review'],
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
-  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'auctions', 'settings', 'security'],
+  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'auctions', 'insurance', 'settings', 'security'],
   '/testing-portal': ['requests', 'transport', 'services', 'certificates', 'review'],
   '/transport-portal': [],
   '/bank-portal': ['overview', 'applications', 'loans', 'products', 'deposits', 'institution'],
   '/auctions': [],
+  '/insurance': ['products', 'my'],
+  '/insurer-portal': ['overview', 'quotations', 'policies', 'claims', 'products', 'complaints', 'institution'],
 };
 
 export function destination(

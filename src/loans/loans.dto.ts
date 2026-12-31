@@ -79,8 +79,15 @@ export class PrepareDisbursementDto {
   @IsDateString() date: string;
   @IsString() @MinLength(3) @MaxLength(100) reference: string;
   @IsString() @MinLength(2) @MaxLength(60) method: string;
-  @IsOptional() @IsString() @MaxLength(150) insuranceReference?: string;
+  @IsOptional() @IsUUID() insurancePolicyId?: string; // a policy bought through eInsurance
+  @IsOptional() @IsString() @MaxLength(150) insuranceReference?: string; // or one the bank checked itself
+  @IsOptional() @IsDateString() insuranceValidUntil?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => ScheduleRowDto) schedule?: ScheduleRowDto[];
+}
+export class LoanInsuranceDto {
+  @IsOptional() @IsUUID() insurancePolicyId?: string;
+  @IsOptional() @IsString() @MaxLength(150) insuranceReference?: string;
+  @IsOptional() @IsDateString() insuranceValidUntil?: string;
 }
 // Sent as a form because a proof can be attached, so the amount arrives as text.
 export class ConfirmDisbursementDto { @IsDateString() preparedAt: string }

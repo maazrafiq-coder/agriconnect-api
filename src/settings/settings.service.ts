@@ -14,6 +14,7 @@ export const DEFAULT_PLATFORM_FEE_PCT = 1.5;
 const FEE_KEY = 'platform_fee_pct';
 const ACCEPTANCE_KEY = 'order_acceptance_required';
 const ELOAN_KEY = 'eloan_enabled';
+const EINSURANCE_KEY = 'einsurance_enabled';
 
 export const normaliseCommodity = (name: string) => String(name ?? '').trim().toLowerCase();
 
@@ -57,6 +58,25 @@ export class SettingsService {
     });
     await recordAudit(this.prisma, adminId, 'eloan_flag_changed', 'setting', ELOAN_KEY, { enabled });
     return { eloanEnabled: enabled };
+  }
+
+  // ─── EINSURANCE (M3 switch, OFF by default) ──────────────────────────────
+  // OFF: no quotation requests or applications. Policies and claims already running always continue.
+  // ON: insurers on eInsurance take over and warehouses stop selling storage insurance in their own name.
+  async getEinsuranceEnabled(): Promise<boolean> {
+    const row = await this.prisma.platformSetting.findUnique({ where: { key: EINSURANCE_KEY } });
+    return row?.value === 'true';
+  }
+
+  async setEinsuranceEnabled(enabled: boolean, adminId: string) {
+    if (typeof enabled !== 'boolean') throw new BadRequestException('enabled must be true or false');
+    await this.prisma.platformSetting.upsert({
+      where: { key: EINSURANCE_KEY },
+      create: { key: EINSURANCE_KEY, value: String(enabled), updatedById: adminId },
+      update: { value: String(enabled), updatedById: adminId },
+    });
+    await recordAudit(this.prisma, adminId, 'einsurance_flag_changed', 'setting', EINSURANCE_KEY, { enabled });
+    return { einsuranceEnabled: enabled };
   }
 
   // ─── PLATFORM FEE ────────────────────────────────────────────────────────

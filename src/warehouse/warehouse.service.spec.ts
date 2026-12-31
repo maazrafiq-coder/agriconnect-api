@@ -78,7 +78,7 @@ describe('WarehouseService.applyLien', () => {
     notificationsStub.notify.mockClear();
 
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
 
     service = moduleRef.get(WarehouseService);
@@ -236,7 +236,7 @@ describe('WarehouseService.adminVerify', () => {
       },
     };
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
     service = moduleRef.get(WarehouseService);
   });

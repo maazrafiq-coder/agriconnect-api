@@ -1,7 +1,7 @@
-// Banks (and, from M3, insurers): their profile, licence documents, staff and AgriConnect's approval.
+// Banks and insurers: their profile, licence documents, staff and AgriConnect's approval.
 //
-// Two approvals are needed before a bank can do business: the person's own account (KYC, as for everyone)
-// and the institution. requireMember() is the one check every bank action goes through.
+// Two approvals are needed before an institution can do business: the person's own account (KYC, as for everyone)
+// and the institution. requireMember() is the one check every bank and insurer action goes through.
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Institution, InstitutionMemberRole, InstitutionStatus, InstitutionType, NotificationType, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -14,6 +14,8 @@ import { AddMemberDto, DecideInstitutionDto, DocumentDto, ReviewDocumentDto, Sav
 
 export interface Member { institution: Institution; memberRole: InstitutionMemberRole; userId: string }
 const TYPE_BY_ROLE: Record<string, InstitutionType> = { BANK: 'BANK', INSURANCE: 'INSURER' };
+const KIND: Record<InstitutionType, string> = { BANK: 'bank', INSURER: 'insurance company' };
+const portal = (type: InstitutionType, tab: 'overview' | 'institution') => (tab === 'overview' ? destination(type === 'BANK' ? '/bank-portal' : '/insurer-portal', { tab: 'overview' }) : destination(type === 'BANK' ? '/bank-portal' : '/insurer-portal', { tab: 'institution' }));
 const EDITABLE: InstitutionStatus[] = ['DRAFT', 'INFO_REQUESTED', 'REJECTED'];
 const memberInclude = { user: { select: { id: true, agriConnectSeq: true, email: true, phoneNumber: true, isActive: true, kycStatus: true, profile: { select: { fullName: true } } } } };
 
@@ -30,7 +32,7 @@ export class InstitutionsService {
    */
   async requireMember(userId: string, opts: { roles?: InstitutionMemberRole[]; business?: boolean; type?: InstitutionType } = {}): Promise<Member> {
     const m = await this.prisma.institutionMember.findUnique({ where: { userId }, include: { institution: true } });
-    if (!m || !m.isActive || (opts.type && m.institution.type !== opts.type)) throw new ForbiddenException('You are not an active member of a bank on AgriConnect.');
+    if (!m || !m.isActive || (opts.type && m.institution.type !== opts.type)) throw new ForbiddenException(`You are not an active member of ${opts.type === 'INSURER' ? 'an insurance company' : 'a bank'} on AgriConnect.`);
     const i = m.institution;
     if (opts.business) {
       if (i.status !== 'APPROVED') throw new ForbiddenException(i.status === 'SUSPENDED' ? 'Your institution is suspended, so it cannot take on new business.' : 'AgriConnect must approve your institution before you can do this.');
@@ -77,8 +79,8 @@ export class InstitutionsService {
     };
   }
 
-  private check(dto: SaveInstitutionDto) {
-    if (!dto.offersConventional && !dto.offersIslamic) throw new BadRequestException('Choose conventional financing, Islamic financing or both.');
+  private check(dto: SaveInstitutionDto, type: InstitutionType) {
+    if (!dto.offersConventional && !dto.offersIslamic) throw new BadRequestException(type === 'BANK' ? 'Choose conventional financing, Islamic financing or both.' : 'Choose conventional insurance, takaful or both.');
     const expires = new Date(dto.licenceExpiresAt);
     if (expires <= new Date()) throw new BadRequestException('The licence has already expired.');
     return { ...dto, name: dto.name.trim(), licenceNumber: dto.licenceNumber.trim().toUpperCase(), licenceExpiresAt: expires };
@@ -86,8 +88,8 @@ export class InstitutionsService {
 
   async create(userId: string, role: string, dto: SaveInstitutionDto) {
     const type = TYPE_BY_ROLE[role];
-    if (type !== 'BANK') throw new ForbiddenException('Only a bank account can register a bank.');
-    const data = this.check(dto);
+    if (!type) throw new ForbiddenException('Only a bank or insurance company account can register an institution.');
+    const data = this.check(dto, type);
     try {
       const created = await this.prisma.$transaction(async (tx) => {
         const i = await tx.institution.create({ data: { ...data, type, createdById: userId, members: { create: { userId, memberRole: 'MANAGER', addedById: userId } } } });
@@ -104,7 +106,7 @@ export class InstitutionsService {
   async update(userId: string, dto: SaveInstitutionDto) {
     const m = await this.membership(userId, true);
     if (!EDITABLE.includes(m.institution.status)) throw new BadRequestException('These details were reviewed by AgriConnect. Contact support to change them.');
-    const data = this.check(dto);
+    const data = this.check(dto, m.institution.type);
     try {
       return await this.prisma.$transaction(async (tx) => {
         const i = await tx.institution.update({ where: { id: m.institutionId }, data });
@@ -129,7 +131,7 @@ export class InstitutionsService {
     });
     const admins = await this.prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { id: true } });
     await this.notifications.notifyMany(admins.map((a) => ({
-      userId: a.id, type: NotificationType.SYSTEM, title: 'Bank waiting for approval', body: `${m.institution.name} submitted its licence documents for review.`,
+      userId: a.id, type: NotificationType.SYSTEM, title: m.institution.type === 'BANK' ? 'Bank waiting for approval' : 'Insurer waiting for approval', body: `${m.institution.name} submitted its licence documents for review.`,
       data: destination('/admin', { tab: 'institutions', entityType: 'institution', entityId: m.institutionId }),
     })));
     return this.mine(userId);
@@ -172,8 +174,8 @@ export class InstitutionsService {
       where: { role, isActive: true, kycStatus: 'APPROVED', OR: [{ email: { equals: id, mode: 'insensitive' } }, { phoneNumber: id }, ...(seq ? [{ agriConnectSeq: Number(seq) }] : [])] },
       select: { id: true },
     });
-    // One answer for "no such account", "not approved" and "belongs to another bank", so accounts cannot be probed.
-    const refuse = () => new BadRequestException('That person cannot be added. They need their own approved bank account on AgriConnect, and must not belong to another institution.');
+    // One answer for "no such account", "not approved" and "belongs to another institution", so accounts cannot be probed.
+    const refuse = () => new BadRequestException(`That person cannot be added. They need their own approved ${KIND[m.institution.type]} account on AgriConnect, and must not belong to another institution.`);
     if (!person) throw refuse();
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -182,7 +184,7 @@ export class InstitutionsService {
       });
     } catch (e: any) { if (e?.code === 'P2002') throw refuse(); throw e; }
     await this.notifications.notify({
-      userId: person.id, type: NotificationType.SYSTEM, title: `You were added to ${m.institution.name}`, body: `Your role is ${dto.memberRole.toLowerCase()}.`, data: destination('/bank-portal', { tab: 'overview' }),
+      userId: person.id, type: NotificationType.SYSTEM, title: `You were added to ${m.institution.name}`, body: `Your role is ${dto.memberRole.toLowerCase()}.`, data: portal(m.institution.type, 'overview'),
     });
     return this.mine(userId);
   }
@@ -202,7 +204,7 @@ export class InstitutionsService {
     return this.mine(userId);
   }
 
-  /** Everyone at a bank who should hear about something. */
+  /** Everyone at an institution who should hear about something. */
   async staffIds(institutionId: string, roles?: InstitutionMemberRole[]) {
     const rows = await this.prisma.institutionMember.findMany({ where: { institutionId, isActive: true, ...(roles && { memberRole: { in: roles } }) }, select: { userId: true } });
     return rows.map((r) => r.userId);
@@ -212,7 +214,7 @@ export class InstitutionsService {
   async adminList(status?: InstitutionStatus) {
     const rows = await this.prisma.institution.findMany({
       where: { ...(status && { status }) }, orderBy: [{ submittedAt: 'desc' }, { createdAt: 'desc' }], take: 200,
-      include: { _count: { select: { members: true, documents: true, loanProducts: true, loans: true } } },
+      include: { _count: { select: { members: true, documents: true, loanProducts: true, loans: true, insuranceProducts: true, insurancePolicies: true } } },
     });
     return rows;
   }
@@ -250,7 +252,7 @@ export class InstitutionsService {
     });
     const staff = await this.staffIds(id, ['MANAGER']);
     await this.notifications.notifyMany(staff.map((userId) => ({
-      userId, type: NotificationType.SYSTEM, title: rule.title, body: note ?? (rule.to === 'APPROVED' ? 'You can now publish financing products.' : i.name), data: destination('/bank-portal', { tab: 'institution' }),
+      userId, type: NotificationType.SYSTEM, title: rule.title, body: note ?? (rule.to === 'APPROVED' ? `You can now publish ${i.type === 'BANK' ? 'financing' : 'insurance'} products.` : i.name), data: portal(i.type, 'institution'),
     })));
     return this.adminGet(id);
   }

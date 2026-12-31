@@ -427,6 +427,7 @@ enum NotificationType {
   KYC_UPDATE
   LOAN_UPDATE
   AUCTION_UPDATE
+  INSURANCE_UPDATE
   SYSTEM
 }
 
@@ -598,6 +599,10 @@ model User {
   transactions      Transaction[]
   auctionsCreated      Auction[]            @relation("AuctionCreator")
   auctionParticipation AuctionParticipant[]
+  farmPlots            FarmPlot[]
+  insuranceRequests    InsuranceQuoteRequest[]
+  insurancePolicies    InsurancePolicy[]
+  insuranceClaims      InsuranceClaim[]
 
 
   @@index([role])
@@ -1252,7 +1257,8 @@ model WarehouseReceipt {
   certificates   LotCertificate[]
   auctions       Auction[]
   testingRequests TestingRequest[]
-
+  insuranceRequests InsuranceQuoteRequest[]
+  insurancePolicies InsurancePolicy[]
 
   @@index([ownerId])
   @@index([status])
@@ -1771,6 +1777,8 @@ model TransportRequest {
   quoteRounds      TransportQuoteRound[]
   invoices         TransportInvoice[]
   disputes         TransportDispute[]
+  insuranceRequests InsuranceQuoteRequest[]
+  insurancePolicies InsurancePolicy[]
 
   // FIX 2: requester is a plain User; provider is a TransportProfile
   requester        User             @relation("TransportRequester", fields: [requesterId], references: [id])
@@ -2295,6 +2303,10 @@ model Institution {
   loanProducts     LoanProduct[]
   loanApplications LoanApplication[]
   loans            Loan[]
+  insuranceProducts InsuranceProduct[]
+  insuranceQuotes   InsuranceQuote[]
+  insurancePolicies InsurancePolicy[]
+  insuranceClaims   InsuranceClaim[]
 
   @@unique([type, licenceNumber])
   @@index([type, status])
@@ -2519,6 +2531,7 @@ model LoanApplication {
   receipt     WarehouseReceipt @relation(fields: [receiptId], references: [id])
   loan        Loan?
   pledge      LoanPledge?
+  insurancePolicies InsurancePolicy[]
   documents   LoanDocument[]
   events      LoanEvent[]
 
@@ -2582,6 +2595,8 @@ model Loan {
   disbursementReference     String?
   disbursementMethod        String?
   insuranceReference        String?
+  insuranceValidUntil       DateTime?
+  insurancePolicyId         String? // set when the cover was bought through eInsurance
   disbursementPreparedById  String?
   disbursementPreparedAt    DateTime?
   disbursementConfirmedById String?
@@ -2602,6 +2617,7 @@ model Loan {
   createdAt                 DateTime   @default(now())
   updatedAt                 DateTime   @updatedAt
 
+  insurancePolicy InsurancePolicy? @relation(fields: [insurancePolicyId], references: [id])
   application LoanApplication    @relation(fields: [applicationId], references: [id])
   borrower    User               @relation(fields: [borrowerId], references: [id])
   institution Institution        @relation(fields: [institutionId], references: [id])
@@ -3154,4 +3170,444 @@ model AuctionSuspension {
   createdAt   DateTime @default(now())
 
   @@map("auction_suspensions")
+}
+
+// ─── M3: eINSURANCE ──────────────────────────────────────────────────────────
+// Insurers set products, prices and terms, issue policies and decide claims. AgriConnect records it.
+// Premiums go straight to the insurer. The platform processing fee is a separate, fixed amount.
+enum InsuranceCategory {
+  CROP
+  TRANSPORT
+  WAREHOUSE
+}
+
+enum InsuranceProductStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  WITHDRAWN
+}
+
+enum InsuranceQuoteStatus {
+  REQUESTED
+  INFO_REQUESTED
+  QUOTED
+  SELECTED
+  DECLINED // by the insurer
+  CLOSED // the applicant withdrew or chose another insurer
+  EXPIRED
+}
+
+enum InsurancePolicyStatus {
+  APPLIED
+  UNDERWRITING
+  PAYMENT_DUE
+  PAYMENT_REPORTED
+  AWAITING_POLICY // premium verified, policy document not issued yet
+  ACTIVE
+  EXPIRED
+  REJECTED // by the insurer, before cover
+  CANCELLED
+}
+
+enum InsurancePaymentStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+}
+
+enum InsuranceClaimStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  INFO_REQUESTED
+  ASSESSMENT
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  SETTLED
+  WITHDRAWN
+}
+
+enum PlatformFeeStatus {
+  NONE
+  PENDING // agreed, due only once the policy is issued
+  DUE
+  REPORTED
+  PAID
+  WAIVED
+}
+
+enum InsuranceComplaintStatus {
+  OPEN
+  RESOLVED
+}
+
+model FarmPlot {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  areaAcres Decimal  @db.Decimal(10, 2)
+  village   String?
+  city      String
+  province  String
+  gps       String?
+  tenure    String // OWNED | LEASED | SHARED
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User                    @relation(fields: [userId], references: [id])
+  requests InsuranceQuoteRequest[]
+  policies InsurancePolicy[]
+
+  @@index([userId, isActive])
+  @@map("farm_plots")
+}
+
+model InsuranceProduct {
+  id                  String                 @id @default(uuid())
+  institutionId       String
+  category            InsuranceCategory
+  name                String
+  description         String?
+  structure           FinancingStructure // ISLAMIC = takaful
+  status              InsuranceProductStatus @default(DRAFT)
+  version             Int                    @default(1)
+  risks               String[]
+  otherRisks          String?
+  coverage            String
+  exclusions          String
+  commodities         String[]
+  regions             String[] // cities or provinces; empty = all of Pakistan
+  seasons             String[]
+  minSumInsured       Decimal                @db.Decimal(16, 2)
+  maxSumInsured       Decimal                @db.Decimal(16, 2)
+  minDays             Int
+  maxDays             Int
+  indicativeRatePct   Decimal?               @db.Decimal(7, 4)
+  minPremium          Decimal?               @db.Decimal(14, 2)
+  deductible          String
+  requiredDocuments   String[]
+  claimsProcess       String
+  claimNoticeDays     Int?
+  areaTrigger         String? // crop: what an area-wide declaration must say to trigger a claim
+  allowsOtherCover    Boolean                @default(false)
+  paymentInstructions String
+  createdById         String
+  publishedAt         DateTime?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  institution Institution       @relation(fields: [institutionId], references: [id])
+  quotes      InsuranceQuote[]
+  policies    InsurancePolicy[]
+
+  @@index([institutionId, status])
+  @@index([category, status])
+  @@map("insurance_products")
+}
+
+// What the applicant wants to insure. One request can go to several insurers.
+model InsuranceQuoteRequest {
+  id                 String            @id @default(uuid())
+  requestSeq         Int               @unique @default(autoincrement())
+  requestNumber      String?           @unique
+  userId             String
+  category           InsuranceCategory
+  receiptId          String?
+  transportRequestId String?
+  plotId             String?
+  commodity          String
+  quantityTons       Decimal           @db.Decimal(14, 3)
+  declaredValue      Decimal           @db.Decimal(16, 2)
+  referenceValue     Decimal?          @db.Decimal(16, 2) // at the AgriConnect reference price, when one is set
+  coverFrom          DateTime
+  coverTo            DateTime
+  risks              String[]
+  subject            Json // the linked record as it was when the request was sent
+  details            Json?
+  notes              String?
+  consentAt          DateTime // insurers receiving this request may see the applicant's details
+  clientRequestId    String?
+  createdAt          DateTime          @default(now())
+
+  user             User              @relation(fields: [userId], references: [id])
+  receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
+  transportRequest TransportRequest? @relation(fields: [transportRequestId], references: [id])
+  plot             FarmPlot?         @relation(fields: [plotId], references: [id])
+  quotes           InsuranceQuote[]
+  documents        InsuranceDocument[]
+
+  @@unique([userId, clientRequestId])
+  @@index([receiptId])
+  @@index([transportRequestId])
+  @@index([plotId])
+  @@map("insurance_quote_requests")
+}
+
+model InsuranceQuote {
+  id              String               @id @default(uuid())
+  requestId       String
+  productId       String
+  institutionId   String
+  productVersion  Int
+  productSnapshot Json
+  status          InsuranceQuoteStatus @default(REQUESTED)
+  statusNote      String?
+  sumInsured      Decimal?             @db.Decimal(16, 2)
+  premium         Decimal?             @db.Decimal(14, 2)
+  tax             Decimal?             @db.Decimal(14, 2)
+  insurerFee      Decimal?             @db.Decimal(14, 2)
+  total           Decimal?             @db.Decimal(14, 2)
+  deductible      String?
+  coverFrom       DateTime?
+  coverTo         DateTime?
+  coverage        String?
+  exclusions      String?
+  conditions      String?
+  validUntil      DateTime?
+  quotedAt        DateTime?
+  quotedById      String?
+  closedAt        DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  request     InsuranceQuoteRequest @relation(fields: [requestId], references: [id])
+  product     InsuranceProduct      @relation(fields: [productId], references: [id])
+  institution Institution           @relation(fields: [institutionId], references: [id])
+  policy      InsurancePolicy?
+  events      InsuranceEvent[]
+
+  @@unique([requestId, productId])
+  @@index([institutionId, status])
+  @@index([status, validUntil])
+  @@map("insurance_quotes")
+}
+
+// Starts as an application on the chosen quotation; becomes cover only when the insurer issues it.
+model InsurancePolicy {
+  id                    String                @id @default(uuid())
+  applicationSeq        Int                   @unique @default(autoincrement())
+  applicationNumber     String?               @unique
+  quoteId               String                @unique
+  userId                String
+  institutionId         String
+  productId             String
+  category              InsuranceCategory
+  receiptId             String?
+  transportRequestId    String?
+  plotId                String?
+  loanApplicationId     String?
+  status                InsurancePolicyStatus @default(APPLIED)
+  statusNote            String?
+  infoRequest           String?
+  // Agreed terms, copied from the quotation. Frozen by a database trigger.
+  terms                 Json
+  commodity             String
+  quantityTons          Decimal               @db.Decimal(14, 3)
+  sumInsured            Decimal               @db.Decimal(16, 2)
+  premium               Decimal               @db.Decimal(14, 2)
+  tax                   Decimal               @db.Decimal(14, 2)
+  insurerFee            Decimal               @db.Decimal(14, 2)
+  total                 Decimal               @db.Decimal(14, 2)
+  acceptedTermsAt       DateTime
+  coverFrom             DateTime
+  coverTo               DateTime
+  paymentDueBy          DateTime?
+  acceptedById          String?
+  paymentVerifiedAt     DateTime?
+  // The insurer's own policy. AgriConnect never makes up a policy number.
+  policyNumber          String?
+  policyDocumentId      String?               @unique
+  issuedAt              DateTime?
+  issuedById            String?
+  cancelRequestedAt     DateTime?
+  cancelRequestNote     String?
+  cancelledAt           DateTime?
+  cancelEffectiveOn     DateTime?
+  // AgriConnect's own processing fee: a fixed amount agreed at application, never part of the premium.
+  platformFee           Decimal               @default(0) @db.Decimal(12, 2)
+  platformFeeStatus     PlatformFeeStatus     @default(NONE)
+  platformFeeReference  String?
+  platformFeeNote       String?
+  platformFeeDecidedAt  DateTime?
+  platformFeeDecidedById String?
+  clientRequestId       String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  quote            InsuranceQuote       @relation(fields: [quoteId], references: [id])
+  user             User                 @relation(fields: [userId], references: [id])
+  institution      Institution          @relation(fields: [institutionId], references: [id])
+  product          InsuranceProduct     @relation(fields: [productId], references: [id])
+  receipt          WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  transportRequest TransportRequest?    @relation(fields: [transportRequestId], references: [id])
+  plot             FarmPlot?            @relation(fields: [plotId], references: [id])
+  loanApplication  LoanApplication?     @relation(fields: [loanApplicationId], references: [id])
+  policyDocument   InsuranceDocument?   @relation("IssuedPolicy", fields: [policyDocumentId], references: [id])
+  loans            Loan[]
+  payments         InsurancePayment[]
+  claims           InsuranceClaim[]
+  documents        InsuranceDocument[]  @relation("PolicyDocuments")
+  events           InsuranceEvent[]
+  complaints       InsuranceComplaint[]
+
+  @@unique([institutionId, policyNumber])
+  @@index([userId, status])
+  @@index([institutionId, status])
+  @@index([status, coverTo])
+  @@index([receiptId])
+  @@index([transportRequestId])
+  @@index([plotId])
+  @@index([loanApplicationId])
+  @@index([platformFeeStatus])
+  @@map("insurance_policies")
+}
+
+model InsurancePayment {
+  id              String                 @id @default(uuid())
+  paymentSeq      Int                    @unique @default(autoincrement())
+  paymentNumber   String?                @unique
+  policyId        String
+  kind            String // PREMIUM (applicant to insurer) | REFUND (insurer to applicant)
+  amount          Decimal                @db.Decimal(14, 2)
+  paidOn          DateTime
+  reference       String
+  status          InsurancePaymentStatus @default(REPORTED)
+  statusNote      String?
+  reportedById    String
+  decidedAt       DateTime?
+  decidedById     String?
+  clientRequestId String?
+  createdAt       DateTime               @default(now())
+
+  policy    InsurancePolicy     @relation(fields: [policyId], references: [id])
+  documents InsuranceDocument[]
+
+  @@unique([policyId, clientRequestId])
+  @@index([policyId])
+  @@map("insurance_payments")
+}
+
+model InsuranceClaim {
+  id                  String               @id @default(uuid())
+  claimSeq            Int                  @unique @default(autoincrement())
+  claimNumber         String?              @unique
+  policyId            String
+  userId              String
+  institutionId       String
+  status              InsuranceClaimStatus @default(SUBMITTED)
+  statusNote          String?
+  basis               String // INDIVIDUAL | AREA_EVENT
+  incidentDate        DateTime
+  incidentType        String
+  location            String
+  description         String
+  estimatedLoss       Decimal              @db.Decimal(16, 2)
+  lateNotice          Boolean              @default(false)
+  assessedLoss        Decimal?             @db.Decimal(16, 2)
+  assessmentNote      String?
+  assessedById        String?
+  approvedAmount      Decimal?             @db.Decimal(16, 2)
+  decisionReason      String?
+  decidedAt           DateTime?
+  decidedById         String?
+  settlementAmount    Decimal?             @db.Decimal(16, 2)
+  settlementReference String?
+  settledOn           DateTime?
+  settledById         String?
+  receivedAt          DateTime? // the claimant confirms the money arrived
+  clientRequestId     String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  policy      InsurancePolicy      @relation(fields: [policyId], references: [id])
+  user        User                 @relation(fields: [userId], references: [id])
+  institution Institution          @relation(fields: [institutionId], references: [id])
+  documents   InsuranceDocument[]
+  events      InsuranceEvent[]
+  complaints  InsuranceComplaint[]
+
+  @@unique([policyId, clientRequestId])
+  @@index([userId, status])
+  @@index([institutionId, status])
+  @@map("insurance_claims")
+}
+
+model InsuranceDocument {
+  id           String    @id @default(uuid())
+  requestId    String?
+  policyId     String?
+  paymentId    String?
+  claimId      String?
+  kind         String // SUPPORTING | POLICY | PAYMENT_PROOF | CLAIM_PHOTO | CLAIM_DOCUMENT | ASSESSMENT
+  label        String
+  fileName     String
+  s3Key        String
+  mimeType     String
+  sizeBytes    Int
+  uploadedById String
+  uploadedBy   String // APPLICANT | INSURER
+  createdAt    DateTime  @default(now())
+
+  request   InsuranceQuoteRequest? @relation(fields: [requestId], references: [id])
+  policy    InsurancePolicy?       @relation("PolicyDocuments", fields: [policyId], references: [id])
+  payment   InsurancePayment?      @relation(fields: [paymentId], references: [id])
+  claim     InsuranceClaim?        @relation(fields: [claimId], references: [id])
+  issuedFor InsurancePolicy?       @relation("IssuedPolicy")
+
+  @@index([requestId])
+  @@index([policyId])
+  @@index([paymentId])
+  @@index([claimId])
+  @@map("insurance_documents")
+}
+
+// Permanent history of quotations, policies and claims.
+model InsuranceEvent {
+  id         String   @id @default(uuid())
+  quoteId    String?
+  policyId   String?
+  claimId    String?
+  type       String
+  actorParty String // APPLICANT | INSURER | ADMIN | SYSTEM
+  actorId    String?
+  note       String?
+  data       Json?
+  createdAt  DateTime @default(now())
+
+  quote  InsuranceQuote?  @relation(fields: [quoteId], references: [id])
+  policy InsurancePolicy? @relation(fields: [policyId], references: [id])
+  claim  InsuranceClaim?  @relation(fields: [claimId], references: [id])
+
+  @@index([quoteId])
+  @@index([policyId])
+  @@index([claimId])
+  @@map("insurance_events")
+}
+
+// A complaint is answered by the insurer and followed up by AgriConnect. It never changes a decision by itself.
+model InsuranceComplaint {
+  id              String                   @id @default(uuid())
+  complaintSeq    Int                      @unique @default(autoincrement())
+  complaintNumber String?                  @unique
+  policyId        String
+  claimId         String?
+  userId          String
+  subject         String
+  description     String
+  status          InsuranceComplaintStatus @default(OPEN)
+  insurerReply    String?
+  insurerReplyAt  DateTime?
+  resolution      String?
+  resolvedAt      DateTime?
+  resolvedById    String?
+  createdAt       DateTime                 @default(now())
+
+  policy InsurancePolicy @relation(fields: [policyId], references: [id])
+  claim  InsuranceClaim? @relation(fields: [claimId], references: [id])
+
+  @@index([status])
+  @@index([policyId])
+  @@map("insurance_complaints")
 }

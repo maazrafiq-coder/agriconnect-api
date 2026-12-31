@@ -24,7 +24,7 @@ export class LoanRemindersService {
     if (this.running) return;
     this.running = true;
     try {
-      for (const [name, job] of [['approvals', () => this.applications.expireApprovals()], ['repayments', () => this.repayments()], ['storage', () => this.storage()], ['licences', () => this.licences()]] as const) {
+      for (const [name, job] of [['approvals', () => this.applications.expireApprovals()], ['repayments', () => this.repayments()], ['storage', () => this.storage()], ['insurance', () => this.insurance()], ['licences', () => this.licences()]] as const) {
         await job().catch((e: any) => this.logger.error(`Loan job "${name}" failed: ${e?.message}`));
       }
     } finally { this.running = false; }
@@ -78,6 +78,24 @@ export class LoanRemindersService {
     return sent;
   }
 
+  /** Required insurance that is ending, has ended or was cancelled. The loan itself is not changed. */
+  async insurance() {
+    const today = todayPk();
+    const rows = await this.prisma.loan.findMany({
+      where: { status: { in: ['ACTIVE', 'DEFAULTED'] }, OR: [{ insuranceValidUntil: { lte: new Date(+today + 14 * DAY) } }, { insurancePolicy: { status: { not: 'ACTIVE' } } }] }, include: { application: true, insurancePolicy: { select: { status: true } } }, take: 1000,
+    });
+    let sent = 0;
+    for (const l of rows) {
+      if (!(l.application.approvedTerms as any)?.insuranceRequired || !l.insuranceValidUntil) continue;
+      const cancelled = l.insurancePolicy?.status === 'CANCELLED';
+      const ended = l.insuranceValidUntil < today;
+      const title = cancelled ? 'Loan insurance was cancelled' : ended ? 'Loan insurance has ended' : 'Loan insurance is ending';
+      const body = `${l.loanNumber}: policy ${l.insuranceReference} ${cancelled ? 'was cancelled' : `${ended ? 'ended' : 'ends'} on ${day(l.insuranceValidUntil)}`}. This loan requires insurance.`;
+      sent += await this.once(`loan-insurance:${l.id}:${l.insuranceReference}:${day(l.insuranceValidUntil)}:${cancelled ? 'cancelled' : ended ? 'ended' : 'soon'}`, async () => [this.applications.toBorrower(l.application, title, body), ...(await this.applications.toBank(l.application, title, body, 'loans'))]);
+    }
+    return sent;
+  }
+
   async licences() {
     const rows = await this.prisma.institution.findMany({ where: { status: 'APPROVED', licenceExpiresAt: { lte: new Date(Date.now() + 30 * DAY) } } });
     let sent = 0;
@@ -85,8 +103,8 @@ export class LoanRemindersService {
       const expired = i.licenceExpiresAt <= new Date();
       sent += await this.once(`licence:${i.id}:${day(dateOnly(i.licenceExpiresAt))}:${expired ? 'expired' : 'soon'}`, async () => {
         const [managers, admins] = await Promise.all([this.institutions.staffIds(i.id, ['MANAGER']), this.prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { id: true } })]);
-        const base = { type: NotificationType.SYSTEM, title: expired ? 'Bank licence expired' : 'Bank licence expiring', body: `${i.name}: ${day(i.licenceExpiresAt)}. New loans stop once it expires.` };
-        return [...managers.map((userId) => ({ ...base, userId, data: destination('/bank-portal', { tab: 'institution' }) })), ...admins.map((a) => ({ ...base, userId: a.id, data: destination('/admin', { tab: 'institutions', entityType: 'institution', entityId: i.id }) }))];
+        const base = { type: NotificationType.SYSTEM, title: `${i.type === 'BANK' ? 'Bank' : 'Insurer'} licence ${expired ? 'expired' : 'expiring'}`, body: `${i.name}: ${day(i.licenceExpiresAt)}. New ${i.type === 'BANK' ? 'loans' : 'policies'} stop once it expires.` };
+        return [...managers.map((userId) => ({ ...base, userId, data: destination(i.type === 'BANK' ? '/bank-portal' : '/insurer-portal', { tab: 'institution' }) })), ...admins.map((a) => ({ ...base, userId: a.id, data: destination('/admin', { tab: 'institutions', entityType: 'institution', entityId: i.id }) }))];
       });
     }
     return sent;

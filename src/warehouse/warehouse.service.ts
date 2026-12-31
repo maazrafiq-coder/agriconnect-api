@@ -263,9 +263,10 @@ export class WarehouseService {
       usage.map((u) => [u.warehouseId as string, (u._sum.quantityTons as number) || 0]),
     );
 
+    const insuranceOff = await this.insuranceOff();
     return {
       data: warehouses.map((w) => ({
-        ...w,
+        ...w, ...insuranceOff,
         availableCapacityTons: w.totalCapacityTons - (usedByWarehouse.get(w.id) || 0),
       })),
       meta: { total, page, limit, totalPages: Math.ceil(total / limit) },
@@ -289,8 +290,9 @@ export class WarehouseService {
     });
     const usedTons = activeBookings._sum.quantityTons || 0;
 
-    return { ...warehouse, availableCapacityTons: warehouse.totalCapacityTons - usedTons };
+    return { ...warehouse, ...(await this.insuranceOff()), availableCapacityTons: warehouse.totalCapacityTons - usedTons };
   }
+  private async insuranceOff() { return (await this.settings.getEinsuranceEnabled()) ? { insuranceAvailable: false } : {}; }
 
   // ─── REGISTER WAREHOUSE ───────────────────────────────────────────────────
   // NEW_Changes item 10: operators can now register more than one
@@ -352,8 +354,9 @@ export class WarehouseService {
 
     let insuranceCost = 0;
     let insuranceAvailable = false;
+    const sellsInsurance = warehouse.insuranceAvailable && !(await this.settings.getEinsuranceEnabled());
     if (includeInsurance) {
-      if (warehouse.insuranceAvailable && warehouse.insurancePricePerTonMonth != null) {
+      if (sellsInsurance && warehouse.insurancePricePerTonMonth != null) {
         insuranceAvailable = true;
         insuranceCost = quantityTons * Number(warehouse.insurancePricePerTonMonth) * monthsDecimal;
       }
@@ -362,7 +365,7 @@ export class WarehouseService {
     return {
       ratePerTonMonth,
       storageCost,
-      insuranceAvailable: warehouse.insuranceAvailable && warehouse.insurancePricePerTonMonth != null,
+      insuranceAvailable: sellsInsurance && warehouse.insurancePricePerTonMonth != null,
       insurancePricePerTonMonth: warehouse.insurancePricePerTonMonth,
       insuranceCost,
       totalCost: storageCost + insuranceCost,
@@ -419,6 +422,7 @@ export class WarehouseService {
     // for coverage that doesn't really exist.
     let insuranceCost = 0;
     if (dto.includeInsurance) {
+      await this.assertWarehouseInsuranceOpen();
       if (!warehouse.insuranceAvailable || warehouse.insurancePricePerTonMonth == null) {
         throw new BadRequestException('This warehouse has not set an insurance rate yet, so insurance cannot be added to this booking.');
       }
@@ -1680,6 +1684,11 @@ export class WarehouseService {
     return { message: 'Bank clearance recorded. The lien is released and gate-out is unblocked.' };
   }
 
+  /** From the day eInsurance opens, warehouses no longer sell cover in their own name. Cover already sold stays on record. */
+  private async assertWarehouseInsuranceOpen() {
+    if (await this.settings.getEinsuranceEnabled()) throw new BadRequestException('Storage insurance is now offered by insurance companies. Open eInsurance to insure these goods.');
+  }
+
   // ─── BUY INSURANCE ────────────────────────────────────────────────────────
   // The premium is the warehouse's own rate (per ton per month) × the stored
   // quantity × the months left on the receipt; cover is the receipt's value.
@@ -1701,6 +1710,7 @@ export class WarehouseService {
   }
 
   async getInsuranceQuote(ownerId: string, receiptId: string) {
+    await this.assertWarehouseInsuranceOpen();
     const receipt = await this.prisma.warehouseReceipt.findUnique({
       where: { id: receiptId },
       include: { insurance: true, warehouse: { select: { name: true, insuranceAvailable: true, insurancePricePerTonMonth: true } } },
@@ -1712,6 +1722,7 @@ export class WarehouseService {
   }
 
   async buyInsurance(ownerId: string, dto: BuyInsuranceDto) {
+    await this.assertWarehouseInsuranceOpen();
     const receipt = await this.prisma.warehouseReceipt.findUnique({
       where: { id: dto.receiptId },
       include: { insurance: true, warehouse: { select: { name: true, insuranceAvailable: true, insurancePricePerTonMonth: true } } },

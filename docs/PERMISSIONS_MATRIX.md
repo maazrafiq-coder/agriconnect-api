@@ -129,6 +129,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | PUT | `/settings/admin/platform-fee` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/order-acceptance` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/eloan` | Settings | Staff: ADMIN |
+| PUT | `/settings/admin/einsurance` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/commodity-prices` | Settings | Staff: ADMIN |
 | DELETE | `/settings/admin/commodity-prices/:commodity` | Settings | Staff: ADMIN |
 | GET | `/testing/agencies` | Testing | Public / token |
@@ -268,7 +269,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | DELETE | `/payment-proofs/:kind/:invoiceId/:proofId` | PaymentProofs | APPROVED account |
 | GET | `/stock/admin/inconsistencies` | Stock | Staff: ADMIN |
 | GET | `/stock/receipts/:id` | Stock | Any logged-in session (read) |
-| GET | `/institutions/my` | Institutions | Staff: BANK |
+| GET | `/institutions/my` | Institutions | Staff: BANK, INSURANCE |
 | POST | `/institutions/my` | Institutions | APPROVED account |
 | PUT | `/institutions/my` | Institutions | APPROVED account |
 | POST | `/institutions/my/submit` | Institutions | APPROVED account |
@@ -276,7 +277,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | DELETE | `/institutions/my/documents/:docId` | Institutions | APPROVED account |
 | POST | `/institutions/my/members` | Institutions | APPROVED account |
 | PATCH | `/institutions/my/members/:memberId` | Institutions | APPROVED account |
-| GET | `/institutions/documents/:docId/url` | Institutions | Staff: BANK, ADMIN |
+| GET | `/institutions/documents/:docId/url` | Institutions | Staff: BANK, INSURANCE, ADMIN |
 | GET | `/institutions/admin/list` | InstitutionsAdmin | APPROVED account |
 | GET | `/institutions/admin/:id` | InstitutionsAdmin | APPROVED account |
 | POST | `/institutions/admin/:id/decision` | InstitutionsAdmin | APPROVED account |
@@ -319,6 +320,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/bank/loans/:id/draft-schedule` | Bank | APPROVED account |
 | POST | `/bank/loans/:id/disbursement` | Bank | APPROVED account |
 | POST | `/bank/loans/:id/disbursement/confirm` | Bank | APPROVED account |
+| PUT | `/bank/loans/:id/insurance` | Bank | APPROVED account |
 | POST | `/bank/loans/:id/cancel` | Bank | APPROVED account |
 | POST | `/bank/loans/:id/payments` | Bank | APPROVED account |
 | POST | `/bank/loans/:id/payments/:paymentId/verify` | Bank | APPROVED account |
@@ -370,6 +372,71 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/auctions/cases/:id/adjustment` | QualityCases | APPROVED account |
 | POST | `/auctions/cases/:id/evidence` | QualityCases | APPROVED account |
 | GET | `/auctions/cases/:id/evidence/:evidenceId/url` | QualityCases | APPROVED account |
+| GET | `/insurance/admin/overview` | InsuranceAdmin | APPROVED account |
+| GET | `/insurance/admin/config` | InsuranceAdmin | APPROVED account |
+| PUT | `/insurance/admin/config` | InsuranceAdmin | APPROVED account |
+| GET | `/insurance/admin/policies/:id` | InsuranceAdmin | APPROVED account |
+| POST | `/insurance/admin/policies/:id/fee` | InsuranceAdmin | APPROVED account |
+| GET | `/insurance/admin/claims/:id` | InsuranceAdmin | APPROVED account |
+| POST | `/insurance/admin/complaints/:id/resolve` | InsuranceAdmin | APPROVED account |
+| GET | `/insurance/products` | Insurance | Public / token |
+| GET | `/insurance/my` | Insurance | APPROVED account |
+| GET | `/insurance/subjects/:category` | Insurance | APPROVED account |
+| GET | `/insurance/plots` | Insurance | APPROVED account |
+| POST | `/insurance/plots` | Insurance | APPROVED account |
+| PUT | `/insurance/plots/:id` | Insurance | APPROVED account |
+| DELETE | `/insurance/plots/:id` | Insurance | APPROVED account |
+| POST | `/insurance/requests` | Insurance | APPROVED account |
+| GET | `/insurance/requests/:id` | Insurance | APPROVED account |
+| POST | `/insurance/requests/:id/documents` | Insurance | APPROVED account |
+| POST | `/insurance/requests/:id/withdraw` | Insurance | APPROVED account |
+| POST | `/insurance/quotes/:id/respond` | Insurance | APPROVED account |
+| POST | `/insurance/quotes/:id/select` | Insurance | APPROVED account |
+| GET | `/insurance/policies/:id` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/respond` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/documents` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/payments` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/cancel` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/loan` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/fee` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/complaints` | Insurance | APPROVED account |
+| POST | `/insurance/policies/:id/claims` | Insurance | APPROVED account |
+| GET | `/insurance/claims/:id` | Insurance | APPROVED account |
+| POST | `/insurance/claims/:id/documents` | Insurance | APPROVED account |
+| POST | `/insurance/claims/:id/respond` | Insurance | APPROVED account |
+| POST | `/insurance/claims/:id/withdraw` | Insurance | APPROVED account |
+| POST | `/insurance/claims/:id/received` | Insurance | APPROVED account |
+| GET | `/insurance/documents/:id/url` | Insurance | APPROVED account |
+| GET | `/insurer/overview` | Insurer | APPROVED account |
+| GET | `/insurer/products` | Insurer | APPROVED account |
+| POST | `/insurer/products` | Insurer | APPROVED account |
+| PUT | `/insurer/products/:id` | Insurer | APPROVED account |
+| POST | `/insurer/products/:id/status` | Insurer | APPROVED account |
+| GET | `/insurer/quotes` | Insurer | APPROVED account |
+| GET | `/insurer/quotes/:id` | Insurer | APPROVED account |
+| POST | `/insurer/quotes/:id/request-info` | Insurer | APPROVED account |
+| POST | `/insurer/quotes/:id/quote` | Insurer | APPROVED account |
+| POST | `/insurer/quotes/:id/decline` | Insurer | APPROVED account |
+| GET | `/insurer/policies` | Insurer | APPROVED account |
+| GET | `/insurer/policies/:id` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/request-info` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/accept` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/reject` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/payments/:paymentId` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/issue` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/cancel` | Insurer | APPROVED account |
+| POST | `/insurer/policies/:id/documents` | Insurer | APPROVED account |
+| GET | `/insurer/claims` | Insurer | APPROVED account |
+| GET | `/insurer/claims/:id` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/review` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/request-info` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/inspection` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/assessment` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/decision` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/reopen` | Insurer | APPROVED account |
+| POST | `/insurer/claims/:id/settle` | Insurer | APPROVED account |
+| GET | `/insurer/complaints` | Insurer | APPROVED account |
+| POST | `/insurer/complaints/:id/reply` | Insurer | APPROVED account |
 | GET | `/auctions/deposits/bank` | AuctionDeposits | APPROVED account |
 | POST | `/auctions/deposits/:id/verify` | AuctionDeposits | APPROVED account |
 | POST | `/auctions/deposits/:id/outcome` | AuctionDeposits | APPROVED account |

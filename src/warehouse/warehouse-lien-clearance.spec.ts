@@ -40,7 +40,7 @@ describe('WarehouseService.releaseLien (bank clearance)', () => {
         WarehouseService,
         { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() },
         { provide: StorageService, useValue: {} },
-        { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
+        { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
       ],
     }).compile();
     service = moduleRef.get(WarehouseService);

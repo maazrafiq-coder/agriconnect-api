@@ -26,7 +26,7 @@ describe('WarehouseService — insurance is priced by the warehouse, not the bro
     const ref = await Test.createTestingModule({
       providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: {} },
         { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } },
-        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn(), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn() } }],
+        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn(), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn() } }],
     }).compile();
     service = ref.get(WarehouseService);
   });
@@ -41,6 +41,14 @@ describe('WarehouseService — insurance is priced by the warehouse, not the bro
     const data = prisma.storageInsurance.create.mock.calls[0][0].data;
     expect(data).toMatchObject({ provider: 'Lahore Cold Store', premiumAmount: 3000, coverageAmount: 1500000 });
     expect(res.insurance.policyNumber).toMatch(/^LAH-AGR-\d{4}-000007$/);
+  });
+
+  it('stops selling its own cover once eInsurance is open', async () => {
+    prisma.warehouseReceipt.findUnique.mockResolvedValue(receipt());
+    (service as any).settings.getEinsuranceEnabled.mockResolvedValue(true);
+    await expect(service.getInsuranceQuote('owner-1', 'r1')).rejects.toThrow(/Open eInsurance/);
+    await expect(service.buyInsurance('owner-1', { receiptId: 'r1' } as any)).rejects.toThrow(/Open eInsurance/);
+    expect(prisma.storageInsurance.create).not.toHaveBeenCalled();
   });
 
   it('refuses when the warehouse has not priced insurance, or the goods have no valuation', async () => {
