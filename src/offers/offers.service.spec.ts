@@ -222,8 +222,12 @@ describe('accepting a round', () => {
     const s = await setup();
     const o: any = await open(s);
     await s.service.propose(o.id, 'seller-1', { price: 120, quantity: 80, paymentTerms: CREDIT30 });
-    await s.service.acceptCounter(o.id, 'buyer-1', { acceptTerms: true });
+    const res: any = await s.service.acceptCounter(o.id, 'buyer-1', { acceptTerms: true });
     const order = s.db.order.rows[0];
+    // The fee is recorded on the order but never sent to the buyer.
+    expect(order.platformFee).toBe(144);
+    expect(res.order.id).toBe(order.id);
+    for (const k of ['platformFeePct', 'platformFee', 'netSellerAmount']) expect(res.order).not.toHaveProperty(k);
     expect(order).toMatchObject({ totalAmount: 9600, unitPrice: 120, quantity: 80, termsAcceptedById: 'buyer-1' });
     expect(order.paymentTermsSnapshot).toMatchObject({ type: 'CREDIT', creditDays: 30 });
     expect(s.db.product.rows[0].quantity).toBe(420);

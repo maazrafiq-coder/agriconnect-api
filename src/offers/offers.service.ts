@@ -18,6 +18,7 @@ import { recordAudit } from '../common/utils/audit.util';
 import { NotificationsService } from '../notifications/notifications.service';
 import { destination } from '../notifications/destinations';
 import { LIVE_BOOKING_STATUSES } from './order-logistics.util';
+import { forOrderParty, PARTY_PROFILE_SELECT, transportForOrderParty } from './order-privacy.util';
 import { withBookingReference } from '../common/utils/booking-reference.util';
 import { buildOrderActivity, Viewer } from './order-activity.util';
 import {
@@ -475,7 +476,7 @@ export class OffersService {
     await recordAudit(this.prisma, actorId, 'offer_round_accepted', 'offer', offerId, {
       roundNo: result.roundNo, orderId: (result as any).order?.id, unitPrice: result.unitPrice, terms: result.snapshot,
     });
-    return { offer: result.offer, order: result.order };
+    return { offer: result.offer, order: forOrderParty(result.order, actorId) };
   }
 
   // ─── DECLINE / WITHDRAW ───────────────────────────────────────────────────
@@ -691,7 +692,7 @@ export class OrdersService {
       orderBy: { createdAt: 'desc' },
     });
     // Give each linked booking its WHB- reference (defensive: older callers and test doubles may omit the include).
-    return rows.map((r: any) => ({ ...r, storageBookings: (r.storageBookings ?? []).map((b: any) => withBookingReference(b)) }));
+    return rows.map((r: any) => ({ ...forOrderParty(r, userId), storageBookings: (r.storageBookings ?? []).map((b: any) => withBookingReference(b)) }));
   }
 
   async findOne(orderId: string, userId: string) {
@@ -700,8 +701,8 @@ export class OrdersService {
       include: {
         offer: { include: { product: { include: { riceDetails: true, media: { take: 1 } } }, rounds: { orderBy: { roundNo: 'asc' } } } },
         sellerInvoices: { orderBy: { issuedAt: 'desc' }, select: { id: true, invoiceNumber: true, status: true, version: true, orderAmount: true, dueDate: true } },
-        seller: { select: { profile: true, kycStatus: true } },
-        buyer: { select: { profile: true, kycStatus: true } },
+        seller: { select: { profile: { select: PARTY_PROFILE_SELECT }, kycStatus: true } },
+        buyer: { select: { profile: { select: PARTY_PROFILE_SELECT }, kycStatus: true } },
         payments: true,
         statusHistory: { orderBy: { createdAt: 'asc' } },
         testingRequests: {
@@ -715,8 +716,6 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.sellerId !== userId && order.buyerId !== userId) throw new ForbiddenException('Access denied');
-    // The map location of an address is private to its owner.
-    for (const p of [order.seller, order.buyer]) delete (p as any)?.profile?.addressGps;
     const terms = (order as any).paymentTermsSnapshot as PaymentTerms | null;
     // Milestone 3: the seller must never see laboratory pricing. Testing requests on a shared
     // order are reduced to an allow-list for the seller (buyer and admin keep the full row).
@@ -729,7 +728,8 @@ export class OrdersService {
       (order as any).testingRequests = ((order as any).testingRequests ?? []).map(hideDraftReport);
     }
     return {
-      ...order,
+      ...forOrderParty(order, userId),
+      transportRequest: transportForOrderParty(order.transportRequest, userId),
       paymentTermsSummary: describeTerms(terms),
       paymentSchedule: computeSchedule(terms, Number(order.totalAmount), contextFromOrder(order as any)),
     };
@@ -882,7 +882,7 @@ export class OrdersService {
       body: `Order ${orderId.slice(0, 8)} is now ${status.replace('_', ' ').toLowerCase()}${note ? ` — ${note}` : ''}.`,
       data: destination(other === order.buyerId ? '/buyer' : '/seller', { tab: 'orders', entityType: 'order', entityId: orderId }),
     });
-    return updated;
+    return forOrderParty(updated, userId);
   }
 
   // ─── SELLER ACCEPTANCE (Milestone 3A) ─────────────────────────────────────
