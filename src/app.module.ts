@@ -14,6 +14,7 @@ import { OffersModule } from './offers/offers.module';
 import { SettingsModule } from './settings/settings.module';
 import { WarehouseModule } from './warehouse/warehouse.module';
 import { TestingModule } from './testing/testing.module';
+import { PaymentsModule } from './payments/payments.module';
 import { HealthModule } from './health/health.module';
 import { CategoriesModule } from './categories/categories.module';
 import { CatalogModule } from './catalog/catalog.module';
@@ -59,6 +60,7 @@ import { envValidationSchema } from './config/env.validation';
     SettingsModule,
     WarehouseModule,
     TestingModule,
+    PaymentsModule,
     HealthModule,
     CategoriesModule,
     CatalogModule,

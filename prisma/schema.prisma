@@ -602,6 +602,7 @@ model UserProfile {
   cnicNumber      String?   @unique
   dateOfBirth     DateTime?
   address         String?
+  addressGps      String?   // "lat,lng" of the address; private to the user and staff
   city            String?
   province        String?
   country         String    @default("Pakistan")
@@ -1297,6 +1298,10 @@ model WarehouseInvoice {
   paymentReference String?
   paidAt           DateTime?
   confirmedById    String?       // operator or admin who confirmed payment
+  // The depositor reports a payment; the status stays UNPAID until the warehouse confirms it.
+  paymentNote         String?
+  paymentSubmittedAt  DateTime?
+  paymentRejectedNote String?
   s3Key            String        // generated PDF, in the same bucket as other uploads
   issuedAt         DateTime      @default(now())
   createdAt        DateTime      @default(now())
@@ -1304,6 +1309,7 @@ model WarehouseInvoice {
   booking          StorageBooking   @relation(fields: [bookingId], references: [id])
   warehouse        WarehouseProfile @relation(fields: [warehouseId], references: [id])
   depositor        User             @relation(fields: [depositorId], references: [id])
+  paymentProofs    PaymentProof[]
 
   @@index([warehouseId])
   @@index([depositorId])
@@ -1389,6 +1395,7 @@ model TestingAgencyProfile {
   turnaroundHours Int
   coverageAreas   String[]
   sampleAddress   String?  // where samples are delivered; shown to requesters
+  gpsCoordinates  String?  // "lat,lng" of that address; public like the address
   isActive        Boolean  @default(true)
   isVerified      Boolean  @default(false)
   rating          Float    @default(0)
@@ -1470,6 +1477,7 @@ model TestingRequest {
   statusEvents       TestingStatusEvent[]
   quotes             TestingQuote[]
   reports            TestingReport[]
+  invoices           LabInvoice[]
   sampleTransporter  TransportProfile?    @relation("SampleTransporter", fields: [sampleTransporterId], references: [userId])
   transportRequests  TransportRequest[]
 
@@ -1512,6 +1520,69 @@ model TestingQuote {
   @@unique([requestId, version])
   @@index([status, validUntil])
   @@map("testing_quotes")
+}
+
+// The laboratory's invoice to the requester. Lines and amount come from the approved quotation, never from the client.
+// NEVER exposed to the seller of the product.
+model LabInvoice {
+  id                   String              @id @default(uuid())
+  invoiceSeq           Int                 @unique @default(autoincrement())
+  invoiceNumber        String              @unique
+  requestId            String
+  labId                String
+  requesterId          String
+  status               SellerInvoiceStatus @default(ISSUED)
+  version              Int                 @default(1)
+  lines                Json                // [{label, amount}] - snapshot
+  amount               Decimal             @db.Decimal(12, 2)
+  dueDate              DateTime?           // null = payable on receipt
+  s3Key                String?
+  paymentReference     String?
+  paymentNote          String?
+  paymentSubmittedAt   DateTime?
+  paymentConfirmedAt   DateTime?
+  paymentConfirmedById String?
+  paymentRejectedNote  String?
+  voidedAt             DateTime?
+  voidedById           String?
+  voidReason           String?
+  replacesId           String?
+  issuedAt             DateTime            @default(now())
+  createdAt            DateTime            @default(now())
+
+  request       TestingRequest @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  paymentProofs PaymentProof[]
+
+  @@index([requestId])
+  @@index([labId, status])
+  @@index([requesterId, status])
+  // SQL migration also adds: UNIQUE (requestId) WHERE status <> 'VOID'
+  @@map("lab_invoices")
+}
+
+// Payment receipts for transport, laboratory and warehouse invoices (seller invoices keep InvoicePaymentEvidence).
+// Exactly one invoice id is set (CHECK in the SQL migration). Removal is soft.
+model PaymentProof {
+  id                 String    @id @default(uuid())
+  transportInvoiceId String?
+  labInvoiceId       String?
+  warehouseInvoiceId String?
+  uploadedById       String
+  s3Key              String
+  fileName           String
+  mimeType           String
+  sizeBytes          Int
+  createdAt          DateTime  @default(now())
+  removedAt          DateTime?
+
+  transportInvoice TransportInvoice? @relation(fields: [transportInvoiceId], references: [id], onDelete: Restrict)
+  labInvoice       LabInvoice?       @relation(fields: [labInvoiceId], references: [id], onDelete: Restrict)
+  warehouseInvoice WarehouseInvoice? @relation(fields: [warehouseInvoiceId], references: [id], onDelete: Restrict)
+
+  @@index([transportInvoiceId])
+  @@index([labInvoiceId])
+  @@index([warehouseInvoiceId])
+  @@map("payment_proofs")
 }
 
 // Milestone 3: append-only status trail. Rows are never updated or deleted.
@@ -1766,6 +1837,7 @@ model TransportInvoice {
   request   TransportRequest @relation(fields: [requestId], references: [id])
   provider  User             @relation("TransportInvoiceProvider", fields: [providerId], references: [id])
   requester User             @relation("TransportInvoiceRequester", fields: [requesterId], references: [id])
+  paymentProofs PaymentProof[]
 
   @@index([requestId])
   @@index([providerId, status])

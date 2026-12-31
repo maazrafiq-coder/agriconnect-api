@@ -8,8 +8,8 @@ import { recordAudit } from '../common/utils/audit.util';
 import { SettingsService } from '../settings/settings.service';
 import { ReceiptStatus, LienStatus, TransactionType, BookingStatus, NotificationType } from '@prisma/client';
 import {
-  IsString, IsNumber, IsOptional, IsBoolean, IsDateString, IsArray, IsObject, IsIn, Min, MinLength, MaxLength,
-} from 'class-validator';
+  IsString, IsNumber, IsOptional, IsBoolean, IsDateString, IsArray, IsObject, IsIn, Min, MinLength, MaxLength, Matches } from 'class-validator';
+import { GPS_OR_EMPTY } from '../common/utils/gps.util';
 import { v4 as uuidv4 } from 'uuid';
 import { withBookingReference, withBookingReferences, formatBookingReference } from '../common/utils/booking-reference.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
@@ -61,7 +61,7 @@ export class CreateWarehouseDto {
   @IsString() city: string;
   @IsString() province: string;
   @IsString() address: string;
-  @IsOptional() @IsString() gpsCoordinates?: string;
+  @IsOptional() @Matches(GPS_OR_EMPTY, { message: 'Map location must be in "latitude,longitude" format' }) gpsCoordinates?: string;
   @IsNumber() @Min(1) totalCapacityTons: number;
   @IsNumber() @Min(0) pricePerTonMonth: number;
   // Optional per-commodity rate overrides — see schema comment on
@@ -88,7 +88,7 @@ export class UpdateWarehouseDto {
   @IsOptional() @IsString() city?: string;
   @IsOptional() @IsString() province?: string;
   @IsOptional() @IsString() address?: string;
-  @IsOptional() @IsString() gpsCoordinates?: string;
+  @IsOptional() @Matches(GPS_OR_EMPTY, { message: 'Map location must be in "latitude,longitude" format' }) gpsCoordinates?: string;
   @IsOptional() @IsNumber() @Min(1) totalCapacityTons?: number;
   @IsOptional() @IsNumber() @Min(0) pricePerTonMonth?: number;
   @IsOptional() @IsObject() ratesByCommodity?: Record<string, number>;
@@ -519,7 +519,7 @@ export class WarehouseService {
         warehouse: { select: { name: true, city: true, province: true, managerPhone: true } },
         _count: { select: { messages: true } },
         receipt: { select: { id: true, receiptNumber: true, status: true, lien: { select: { id: true, bankName: true, loanAmount: true, status: true, placedAt: true } } } },
-        invoice: { select: { id: true, invoiceNumber: true, status: true, totalAmount: true } },
+        invoice: { select: { id: true, invoiceNumber: true, status: true, totalAmount: true, paymentReference: true, paymentNote: true, paymentSubmittedAt: true, paymentRejectedNote: true } },
         goodsReceiptNote: { select: { id: true, grnNumber: true } },
         gateOutPasses: { orderBy: { createdAt: 'desc' }, take: 1 },
       },
@@ -853,7 +853,8 @@ export class WarehouseService {
       toLines: [depositor?.profile?.fullName || 'Depositor', depositor?.profile?.address || '', depositor?.profile?.city || ''],
       meta: [['Booking', formatBookingReference((booking as any).bookingSeq, booking.createdAt) || booking.id]],
       lineItems,
-      totalLabel: 'TOTAL DUE',
+      dueText: 'On receipt',
+      totalLabel: 'Total due',
       totalAmount: Number(booking.totalCost),
       footerNote: 'Payment confirmation will be recorded by the warehouse once received. This is not a receipt of payment.',
     });
@@ -922,6 +923,42 @@ export class WarehouseService {
       await tx.transaction.createMany({ data: rows });
       return tx.warehouseInvoice.findUnique({ where: { id: invoiceId } });
     });
+  }
+
+  // The depositor says they paid. The invoice stays UNPAID (nothing is booked) until the warehouse confirms.
+  async submitInvoicePayment(depositorId: string, invoiceId: string, dto: { reference: string; note?: string }) {
+    const invoice = await this.prisma.warehouseInvoice.findUnique({ where: { id: invoiceId }, include: { warehouse: { select: { userId: true } }, booking: { select: { status: true } } } });
+    if (!invoice || (invoice.depositorId !== depositorId && invoice.warehouse.userId !== depositorId)) throw new NotFoundException('Invoice not found');
+    if (invoice.depositorId !== depositorId) throw new ForbiddenException('This invoice was not issued to you');
+    if (['CANCELLED', 'REJECTED'].includes(invoice.booking.status)) throw new BadRequestException(`This booking was ${invoice.booking.status.toLowerCase()}. Its invoice can no longer be paid.`);
+    const res = await this.prisma.warehouseInvoice.updateMany({
+      where: { id: invoiceId, status: 'UNPAID', paymentSubmittedAt: null },
+      data: { paymentReference: dto.reference.trim(), paymentNote: dto.note?.trim() || null, paymentSubmittedAt: new Date(), paymentRejectedNote: null },
+    });
+    if (!res.count) throw new BadRequestException(invoice.status === 'PAID' ? 'This invoice is already paid' : 'You have already submitted this payment');
+    await this.notifications.notify({
+      userId: invoice.warehouse.userId, type: NotificationType.PAYMENT_RECEIVED, title: `Payment submitted for ${invoice.invoiceNumber}`,
+      body: `The depositor says they paid (reference ${dto.reference.trim()}). Check your account and confirm the payment.`, data: destination('/warehouse-portal', { tab: 'overview', entityType: 'booking', entityId: invoice.bookingId }),
+    });
+    await recordAudit(this.prisma, depositorId, 'warehouse_invoice_payment_submitted', 'warehouse_invoice', invoiceId, { reference: dto.reference });
+    return this.getInvoice(depositorId, 'USER', invoiceId);
+  }
+
+  async rejectInvoicePayment(operatorId: string, invoiceId: string, reason: string) {
+    const invoice = await this.prisma.warehouseInvoice.findUnique({ where: { id: invoiceId }, include: { warehouse: { select: { userId: true } } } });
+    if (!invoice || (invoice.depositorId !== operatorId && invoice.warehouse.userId !== operatorId)) throw new NotFoundException('Invoice not found');
+    if (invoice.warehouse.userId !== operatorId) throw new ForbiddenException('Only the warehouse can do this');
+    const res = await this.prisma.warehouseInvoice.updateMany({
+      where: { id: invoiceId, status: 'UNPAID', paymentSubmittedAt: { not: null } },
+      data: { paymentSubmittedAt: null, paymentReference: null, paymentRejectedNote: reason.trim() },
+    });
+    if (!res.count) throw new BadRequestException('There is no submitted payment to send back on this invoice.');
+    await this.notifications.notify({
+      userId: invoice.depositorId, type: NotificationType.PAYMENT_DUE, title: `Payment not received for ${invoice.invoiceNumber}`,
+      body: `The warehouse could not match your payment: ${reason.trim()}. Please check and submit again.`, data: destination('/warehouse', { tab: 'bookings', entityType: 'booking', entityId: invoice.bookingId }),
+    });
+    await recordAudit(this.prisma, operatorId, 'warehouse_invoice_payment_rejected', 'warehouse_invoice', invoiceId, { reason });
+    return this.getInvoice(operatorId, 'USER', invoiceId);
   }
 
   async getInvoice(userId: string, userRole: string, invoiceId: string) {
@@ -1658,7 +1695,7 @@ export class WarehouseService {
           // Document state per booking (NEW_Changes item 10) so the
           // dashboard can show invoice/GRN/gate-pass status inline
           // without extra round trips.
-          invoice: { select: { id: true, invoiceNumber: true, status: true, totalAmount: true } },
+          invoice: { select: { id: true, invoiceNumber: true, status: true, totalAmount: true, paymentReference: true, paymentNote: true, paymentSubmittedAt: true, paymentRejectedNote: true } },
           goodsReceiptNote: { select: { id: true, grnNumber: true } },
           gateOutPasses: { orderBy: { createdAt: 'desc' }, take: 1 },
         },

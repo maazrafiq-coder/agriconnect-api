@@ -10,6 +10,8 @@ import { TestingResultsService } from './testing-results.service';
 import { TestingReportService } from './testing-report.service';
 import { TestingController, TransportController } from './testing.controller';
 import { TransportLifecycleService } from '../transport/transport-lifecycle.service';
+import { LabInvoiceService } from './lab-invoice.service';
+import { LabInvoicesController } from './lab-invoice.controller';
 import { TransportInvoiceService } from '../transport/transport-invoice.service';
 import { TransportDisputeService } from '../transport/transport-dispute.service';
 import {
@@ -29,8 +31,8 @@ import {
     }),
   ],
   // order matters: TransportController (static routes) first, then the Phase 3 controllers
-  controllers: [TestingController, TransportController, TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController],
-  providers: [TestingService, TestingFlowService, TestingQuoteService, TestingResultsService, TestingReportService, TransportService, TransportLifecycleService, TransportInvoiceService, TransportDisputeService],
+  controllers: [TestingController, TransportController, TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController, LabInvoicesController],
+  providers: [TestingService, TestingFlowService, TestingQuoteService, TestingResultsService, TestingReportService, TransportService, TransportLifecycleService, TransportInvoiceService, TransportDisputeService, LabInvoiceService],
   exports: [TestingService, TestingFlowService, TestingQuoteService, TestingResultsService, TransportService, TransportLifecycleService],
 })
 export class TestingModule {}

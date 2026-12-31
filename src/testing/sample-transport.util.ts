@@ -11,6 +11,7 @@ export async function assertSampleTransport(tx: any, testingRequestId: string, u
   await tx.$queryRaw`SELECT "id" FROM "testing_requests" WHERE "id" = ${testingRequestId} FOR UPDATE`;
   const t = await tx.testingRequest.findUnique({ where: { id: testingRequestId } });
   if (!t || (t.requesterId !== userId && t.agencyId !== userId)) throw new NotFoundException('Test request not found');
+  if (t.sampleArrangedBy === 'LAB' && t.agencyId === userId && !t.sampleMethod) throw new BadRequestException('Choose how you will collect the sample first');
   if (t.sampleMethod !== 'TRANSPORT') throw new BadRequestException('This test was not requested with a transport service for the sample');
   if ((t.sampleArrangedBy === 'LAB' ? t.agencyId : t.requesterId) !== userId) {
     throw new ForbiddenException(t.sampleArrangedBy === 'LAB' ? 'The laboratory arranges transport for this sample' : 'The requester arranges transport for this sample');

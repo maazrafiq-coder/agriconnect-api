@@ -3,6 +3,7 @@ import {
   MaxLength, Matches, ArrayMaxSize,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { GPS_OR_EMPTY } from '../../common/utils/gps.util';
 
 // Round 2, Milestone 5 — registration data model completion.
 //
@@ -45,6 +46,11 @@ export class UpdateProfileDto {
   @IsString()
   @MaxLength(240)
   address?: string;
+
+  // "lat,lng" of the address, from the map field; an empty string clears it
+  @IsOptional()
+  @Matches(GPS_OR_EMPTY, { message: 'Map location must be in "latitude,longitude" format' })
+  addressGps?: string;
 
   @IsOptional()
   @IsString()

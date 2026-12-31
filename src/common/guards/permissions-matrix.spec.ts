@@ -38,6 +38,8 @@ import { TestingController, TransportController } from '../../testing/testing.co
 import {
   TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController,
 } from '../../transport/transport.controller';
+import { LabInvoicesController } from '../../testing/lab-invoice.controller';
+import { PaymentProofsController } from '../../payments/payment-proofs.controller';
 import { UsersController } from '../../users/users.controller';
 import { WarehouseController } from '../../warehouse/warehouse.controller';
 
@@ -45,7 +47,7 @@ const CONTROLLERS: any[] = [
   AdminReviewController, AuditController, AuthController, CitiesController, UnitsController, CategoriesController,
   MediaController, NotificationsController, OffersController, OrdersController, SellerInvoicesController, ProductsController, ReviewController,
   SettingsController, TestingController, TransportController, UsersController, WarehouseController,
-  TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController,
+  TransportLifecycleController, TransportDisputesController, TransportAdminDisputesController, TransportInvoicesController, LabInvoicesController, PaymentProofsController,
 ];
 
 // "<ControllerName> <METHOD> <handlerName>" - reviewed exceptions.
