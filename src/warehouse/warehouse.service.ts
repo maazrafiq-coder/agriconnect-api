@@ -6,6 +6,7 @@ import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { recordAudit } from '../common/utils/audit.util';
 import { SettingsService } from '../settings/settings.service';
+import { StockService, tons } from '../stock/stock.service';
 import { ReceiptStatus, LienStatus, TransactionType, BookingStatus, NotificationType } from '@prisma/client';
 import {
   IsString, IsNumber, IsOptional, IsBoolean, IsDateString, IsArray, IsObject, IsIn, Min, MinLength, MaxLength, Matches } from 'class-validator';
@@ -178,6 +179,7 @@ export class WarehouseService {
     private storage: StorageService,
     private notifications: NotificationsService,
     private settings: SettingsService,
+    private stock: StockService,
   ) {}
 
   // A booking invoice's money is booked in the ledger only when payment is
@@ -648,19 +650,23 @@ export class WarehouseService {
       throw new BadRequestException('An approved gate-out pass is required before this booking can be completed — request release and have the depositor approve it first');
     }
 
-    const [updated] = await this.prisma.$transaction([
-      this.prisma.storageBooking.update({
-        where: { id: bookingId },
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (booking.receipt) {
+        const pos = await this.stock.lock(tx, booking.receipt.id);
+        if (pos.balance.gt(0)) {
+          throw new BadRequestException(`${pos.balance.toString()} tons are still in storage. Release them with an approved gate-out pass before completing this booking.`);
+        }
+      }
+      const moved = await tx.storageBooking.updateMany({
+        where: { id: bookingId, status: BookingStatus.ACTIVE },
         data: { status: BookingStatus.COMPLETED, completedAt: new Date() },
-        include: { warehouse: { select: { name: true, city: true } } },
-      }),
-      ...(booking.receipt && booking.receipt.status === ReceiptStatus.ACTIVE
-        ? [this.prisma.warehouseReceipt.update({
-            where: { id: booking.receipt.id },
-            data: { status: ReceiptStatus.RELEASED },
-          })]
-        : []),
-    ]);
+      });
+      if (moved.count === 0) throw new BadRequestException('This booking was just updated — refresh and try again');
+      if (booking.receipt && booking.receipt.status === ReceiptStatus.ACTIVE) {
+        await tx.warehouseReceipt.update({ where: { id: booking.receipt.id }, data: { status: ReceiptStatus.RELEASED } });
+      }
+      return tx.storageBooking.findUniqueOrThrow({ where: { id: bookingId }, include: { warehouse: { select: { name: true, city: true } } } });
+    });
     return withBookingReference(updated);
   }
 
@@ -677,6 +683,15 @@ export class WarehouseService {
     });
     if (!booking) throw new NotFoundException('Booking not found');
     if (booking.warehouse.userId !== operatorId) throw new ForbiddenException('Not your warehouse');
+    // The weighed quantity becomes collateral and stock, so it is checked here and not only in the browser.
+    actualQuantityTons = Number(actualQuantityTons);
+    if (!Number.isFinite(actualQuantityTons) || tons(actualQuantityTons).lte(0)) {
+      throw new BadRequestException('Enter the weighed quantity in tons. It must be greater than zero.');
+    }
+    if (actualQuantityTons > booking.warehouse.totalCapacityTons) {
+      throw new BadRequestException(`The weighed quantity cannot be more than this warehouse can hold (${booking.warehouse.totalCapacityTons} tons).`);
+    }
+    actualQuantityTons = Number(tons(actualQuantityTons));
     if (booking.receipt) throw new BadRequestException('Receipt already issued for this booking');
     if (booking.status !== BookingStatus.ACCEPTED) {
       throw new BadRequestException(
@@ -724,6 +739,8 @@ export class WarehouseService {
           data: { receiptNumber: formatDocumentNumber('WR', seqHolder.receiptSeq, seqHolder.createdAt) },
           include,
         });
+
+        await this.stock.recordReceived(tx, seqHolder.id, actualQuantityTons, operatorId);
 
         // Goods have physically arrived and been weighed/quality-checked —
         // booking moves from ACCEPTED to ACTIVE (guarded against a race).
@@ -1079,15 +1096,23 @@ export class WarehouseService {
     const existingPending = await this.prisma.gateOutPass.findFirst({ where: { bookingId, status: 'PENDING' } });
     if (existingPending) throw new BadRequestException('There is already a pending gate-out request for this booking');
 
-    const created = await this.prisma.gateOutPass.create({
-      data: {
-        bookingId,
-        warehouseId: booking.warehouseId,
-        depositorId: booking.depositorId,
-        quantityTons: quantityTons ?? booking.quantityTons,
-        requestedById: operatorId,
-        requestNote,
-      },
+    const receipt = await this.prisma.warehouseReceipt.findUnique({ where: { bookingId }, select: { id: true } });
+    if (!receipt) throw new BadRequestException('No warehouse receipt was issued for these goods.');
+    // Reserve the quantity straight away, under the receipt lock: it can then be neither pledged nor released twice.
+    const created = await this.prisma.$transaction(async (tx) => {
+      const pos = await this.stock.lock(tx, receipt.id);
+      if (await tx.gateOutPass.findFirst({ where: { bookingId, status: 'PENDING' } })) {
+        throw new BadRequestException('There is already a pending gate-out request for this booking');
+      }
+      const wanted = quantityTons == null ? pos.available : tons(this.positiveTons(quantityTons));
+      if (wanted.lte(0)) {
+        throw new BadRequestException(pos.held.gt(0) ? 'All of these goods are on hold (for example pledged to a bank), so nothing can be released.' : 'There is no stock left to release on this receipt.');
+      }
+      const pass = await tx.gateOutPass.create({
+        data: { bookingId, warehouseId: booking.warehouseId, depositorId: booking.depositorId, quantityTons: Number(wanted), requestedById: operatorId, requestNote },
+      });
+      await this.stock.hold(tx, { receiptId: receipt.id, kind: 'GATE_OUT', quantity: wanted, referenceType: 'gate_out', referenceId: pass.id, actorId: operatorId });
+      return pass;
     });
     await this.notifications.notify({
       userId: booking.depositorId,
@@ -1097,6 +1122,12 @@ export class WarehouseService {
       data: destination('/warehouse', { tab: 'bookings', entityType: 'booking', entityId: bookingId }),
     });
     return created;
+  }
+
+  private positiveTons(value: unknown): number {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) throw new BadRequestException('Enter a quantity greater than zero.');
+    return n;
   }
 
   async approveGateOut(userId: string, userRole: string, passId: string) {
@@ -1136,16 +1167,22 @@ export class WarehouseService {
     const s3Key = `warehouse-documents/gate-pass-${pass.id}.pdf`;
     await this.storage.putObject(s3Key, pdfBuffer, 'application/pdf');
 
-    const approved = await this.prisma.gateOutPass.update({
-      where: { id: passId },
-      data: {
-        status: 'APPROVED',
-        approvedById: userId,
-        approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR',
-        approvedAt,
-        passNumber,
-        s3Key,
-      },
+    const receipt = await this.prisma.warehouseReceipt.findUnique({ where: { bookingId: pass.bookingId }, select: { id: true } });
+    if (!receipt) throw new BadRequestException('No warehouse receipt was issued for these goods.');
+    const approved = await this.prisma.$transaction(async (tx) => {
+      const pos = await this.stock.lock(tx, receipt.id);
+      if (pos.legacyLien) throw new BadRequestException('These goods were just pledged to a bank, so the gate-out pass cannot be issued.');
+      const moved = await tx.gateOutPass.updateMany({
+        where: { id: passId, status: 'PENDING' },
+        data: { status: 'APPROVED', approvedById: userId, approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR', approvedAt, passNumber, s3Key },
+      });
+      if (moved.count === 0) throw new BadRequestException('This request was just decided — refresh and check its status');
+      // A request raised by an older server during a deployment has no hold yet.
+      if (!(await tx.stockHold.findFirst({ where: { referenceType: 'gate_out', referenceId: passId, status: 'ACTIVE' }, select: { id: true } }))) {
+        await this.stock.hold(tx, { receiptId: receipt.id, kind: 'GATE_OUT', quantity: pass.quantityTons, referenceType: 'gate_out', referenceId: passId, actorId: userId });
+      }
+      await this.stock.consume(tx, 'gate_out', passId, userId);
+      return tx.gateOutPass.findUniqueOrThrow({ where: { id: passId } });
     });
     await this.notifications.notify({
       userId: pass.warehouse.userId,
@@ -1165,9 +1202,14 @@ export class WarehouseService {
     if (!isAdmin && !isDepositor) throw new ForbiddenException('Only the depositor or an admin can reject a gate-out request');
     if (pass.status !== 'PENDING') throw new BadRequestException(`This request has already been ${pass.status.toLowerCase()}`);
 
-    const rejected = await this.prisma.gateOutPass.update({
-      where: { id: passId },
-      data: { status: 'REJECTED', approvedById: userId, approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR', approvedAt: new Date(), rejectionNote },
+    const rejected = await this.prisma.$transaction(async (tx) => {
+      const moved = await tx.gateOutPass.updateMany({
+        where: { id: passId, status: 'PENDING' },
+        data: { status: 'REJECTED', approvedById: userId, approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR', approvedAt: new Date(), rejectionNote },
+      });
+      if (moved.count === 0) throw new BadRequestException('This request was just decided — refresh and check its status');
+      await this.stock.release(tx, 'gate_out', passId, userId);
+      return tx.gateOutPass.findUniqueOrThrow({ where: { id: passId } });
     });
     await this.notifications.notify({
       userId: pass.warehouse.userId,
@@ -1246,6 +1288,10 @@ export class WarehouseService {
 
   // ─── APPLY FOR BANK LIEN ──────────────────────────────────────────────────
   async applyLien(ownerId: string, dto: ApplyLienDto) {
+    // Once eLoan is on, new applications go to a real bank account there. Existing liens carry on here until cleared.
+    if (await this.settings.getEloanEnabled()) {
+      throw new BadRequestException('New loan applications are now made in eLoan, where the bank reviews them directly.');
+    }
     const receipt = await this.prisma.warehouseReceipt.findUnique({
       where: { id: dto.receiptId },
       include: { lien: true, warehouse: { select: { userId: true, name: true } } },
@@ -1281,9 +1327,18 @@ export class WarehouseService {
       if (guarded.count === 0) {
         throw new BadRequestException('This receipt is no longer available for a new lien application');
       }
+      // The whole receipt is the collateral: nothing may already have left, be on its way out, or be on sale.
+      const pos = await this.stock.lock(tx, dto.receiptId);
+      if (!pos.consistent || !pos.balance.eq(pos.received) || !pos.available.eq(pos.balance)) {
+        throw new BadRequestException('Some of these goods have been released or are waiting to be released, so they cannot be used for a loan.');
+      }
+      const sales = await this.stock.liveSales(tx, dto.receiptId);
+      if (sales.listings || sales.orders) throw new BadRequestException('These goods are listed for sale or part of an open order. Pause the listing or finish the order first.');
       // A previous REJECTED / WITHDRAWN / RELEASED application occupies the
       // unique receiptId slot — reuse that row for the new application.
       if (receipt.lien) {
+        // The row is reused, so keep the previous application permanently in the audit log.
+        await tx.auditLog.create({ data: { userId: ownerId, action: 'lien_replaced', entityType: 'lien', entityId: receipt.lien.id, details: JSON.parse(JSON.stringify(receipt.lien)) } });
         return tx.bankLien.update({
           where: { id: receipt.lien.id },
           data: {
@@ -1527,6 +1582,21 @@ export class WarehouseService {
     const reference = (note || '').trim();
     if (!reference) throw new BadRequestException('Enter the bank\'s clearance reference (release letter / reference number)');
 
+    // The warehouse holds the goods, so it cannot also decide that the bank has let them go:
+    // it reports the bank's letter, and AgriConnect staff check it with the bank and record the clearance.
+    if (!isAdmin) {
+      const reported = await this.prisma.bankLien.updateMany({ where: { id: lienId, status: LienStatus.ACTIVE }, data: { releaseNote: reference } });
+      if (reported.count === 0) throw new BadRequestException('This lien was just cleared — refresh and check its status');
+      await recordAudit(this.prisma, userId, 'lien_clearance_reported', 'lien', lienId, { reference });
+      const staff = await this.prisma.user.findMany({ where: { role: { in: ['ADMIN', 'MODERATOR'] }, isActive: true }, select: { id: true } });
+      await this.notifications.notifyMany(staff.map((s) => ({
+        userId: s.id, type: NotificationType.LOAN_UPDATE, title: 'Bank clearance to check',
+        body: `${lien.receipt.warehouse.name} reported clearance of receipt ${lien.receipt.receiptNumber} (${lien.bankName}, ref: ${reference}). Check it with the bank, then record it.`,
+        data: destination('/admin', { tab: 'liens', entityType: 'lien', entityId: lienId }),
+      })));
+      return { pendingReview: true, message: 'Reference sent. The goods stay on hold until AgriConnect has checked it with the bank.' };
+    }
+
     // Guarded on the status we validated, in one transaction: two simultaneous
     // clearances (double-click, two admins) can only succeed once, so the
     // repayment is booked exactly once.
@@ -1551,6 +1621,7 @@ export class WarehouseService {
           referenceType: 'lien',
         },
       });
+      await tx.auditLog.create({ data: { userId, action: 'lien_cleared', entityType: 'lien', entityId: lienId, details: { reference, amount: Number(lien.loanAmount), receiptId: lien.receiptId } } });
     });
 
     await this.notifications.notifyMany([

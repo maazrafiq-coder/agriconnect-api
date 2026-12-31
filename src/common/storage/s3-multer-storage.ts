@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { StorageEngine } from 'multer';
 import { ConfigService } from '@nestjs/config';
 import { extname } from 'path';
@@ -74,7 +75,7 @@ class S3MulterStorage implements StorageEngine {
         const detected = await fromBuffer(buffer);
         if (!detected || !this.allowed.has(detected.mime)) {
           cb(
-            new Error(
+            new BadRequestException(
               `File "${file.originalname}" failed content verification. Only genuine JPG, PNG, and PDF files are accepted.`,
             ),
           );

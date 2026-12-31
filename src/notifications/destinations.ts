@@ -21,7 +21,7 @@
 
 export type EntityType =
   | 'offer' | 'order' | 'transport' | 'testing' | 'booking' | 'invoice'
-  | 'grn' | 'receipt' | 'gateout' | 'lien' | 'listing' | 'kyc' | 'clarification' | 'message';
+  | 'grn' | 'receipt' | 'gateout' | 'lien' | 'listing' | 'kyc' | 'clarification' | 'message' | 'loan' | 'institution';
 
 export interface Destination {
   link: string;
@@ -34,13 +34,14 @@ export interface Destination {
 // Known frontend routes and the tabs each dashboard understands.
 export const ROUTE_TABS: Record<string, string[]> = {
   '/buyer': ['overview', 'saved', 'offers', 'orders', 'messages', 'testing', 'transport', 'warehouse'],
-  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse', 'testing'],
+  '/seller': ['overview', 'listings', 'offers', 'orders', 'messages', 'warehouse', 'testing', 'loans'],
   '/warehouse': ['browse', 'bookings', 'receipts'],
-  '/warehouse-portal': ['overview', 'invoices', 'gateout', 'listing', 'review'],
+  '/warehouse-portal': ['overview', 'invoices', 'gateout', 'pledges', 'listing', 'review'],
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
-  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'settings', 'security'],
+  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'settings', 'security'],
   '/testing-portal': ['requests', 'transport', 'services', 'review'],
   '/transport-portal': [],
+  '/bank-portal': ['overview', 'applications', 'loans', 'products', 'institution'],
 };
 
 export function destination(

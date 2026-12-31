@@ -128,6 +128,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/settings/admin/` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/platform-fee` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/order-acceptance` | Settings | Staff: ADMIN |
+| PUT | `/settings/admin/eloan` | Settings | Staff: ADMIN |
 | PUT | `/settings/admin/commodity-prices` | Settings | Staff: ADMIN |
 | DELETE | `/settings/admin/commodity-prices/:commodity` | Settings | Staff: ADMIN |
 | GET | `/testing/agencies` | Testing | Public / token |
@@ -264,45 +265,79 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/payment-proofs/:kind/:invoiceId/` | PaymentProofs | APPROVED account |
 | GET | `/payment-proofs/:kind/:invoiceId/:proofId/url` | PaymentProofs | Any logged-in session (read) |
 | DELETE | `/payment-proofs/:kind/:invoiceId/:proofId` | PaymentProofs | APPROVED account |
-
-## Milestone 6A – Quality catalogue and lab test services
-| Route | Access |
-|---|---|
-| `GET /quality/crops`, `GET /quality/crops/:slug/metrics` | Public. Approved/active metrics only. Never carries prices. |
-| `GET/PUT/PATCH/DELETE /quality/lab/services…`, `GET /quality/lab/catalogue/:slug` | TESTING_AGENCY, scoped to the caller's own lab. Writes require an APPROVED account. Only place indicative prices are returned. |
-| `GET/POST/PATCH /quality/lab/metrics` | TESTING_AGENCY. Proposals start PENDING_REVIEW; a lab can only amend its own unapproved metrics. |
-| `/quality/admin/**` | ADMIN only (crops, stages, master metric list, approve / reject / request-changes, seed defaults). |
-| `POST /quality/admin/metrics/:id/merge` | ADMIN only (M6B). Folds a pending/changes-requested metric into an approved one of the same type; moves the lab's services, drops duplicates. `approve` also accepts optional `cropIds`. Labs are notified of every decision; admins are notified of every submission or amendment. |
-
-## Milestone 3 – Seller-confirmed test requests
-| Route | Access |
-|---|---|
-| `GET /testing/product-options/:productId` | Any signed-in user. Labs and metrics only, never prices. |
-| `POST /testing/requests/for-product`, `POST /testing/requests/:id/cancel` | Approved buyer (not the listing owner). Cancel by the requester while AWAITING_SELLER, REQUESTED, QUOTED, QUOTE_REJECTED or QUOTE_EXPIRED (an open quotation is withdrawn). |
-| `GET /testing/seller/requests[/:id]`, `POST …/accept`, `POST …/reject` | Seller roles (FARMER, TRADER, MILLER, EXPORTER), only requests on their own listings (writes need an APPROVED account). Response is an explicit allow-list with no fee/payment/quotation/report fields. |
-| `GET /testing/lab/requests/:id/quote-draft`, `POST …/quote`, `POST …/decline` | TESTING_AGENCY, only requests assigned to the caller and already forwarded by the seller (writes need an APPROVED account). Draft pre-fills the lab's own indicative prices. |
-| Sample arrangement (`sampleArrangedBy`, `sampleMethod`, `sampleTransporterId`) | Set by the requester when creating a request; shown to the requester, seller and assigned lab. A transporter may only be named when the requester arranges a transport service. It is a preference: nothing is booked and the transporter is not told. |
-| Sample transport (`testingRequestId` on a transport request) | Created only by the party who arranges the sample (requester or assigned lab), only when a transport service was chosen and the quotation is approved. One active request per test. The requester and lab see its reference, transporter and progress; the seller sees the transporter and progress; the transporter sees the test number, product and laboratory. Prices, quotes, driver details and disputes stay with the two parties of the transport request. |
-| `POST /testing/lab/requests/:id/sample-method` | TESTING_AGENCY, own request, only when the laboratory arranges the sample, before collection and while no transport is booked for it. |
-| `/lab-invoices/**` | Requester and issuing laboratory only (staff may read). Issue / confirm / reject / void / replace: the laboratory. Submit payment: the requester. **Never the seller** (404). |
-| `/payment-proofs/:kind/:invoiceId/**` | Payer attaches (and removes before submitting); payee sees receipts once the payment is submitted; staff may read. Anyone else gets 404. |
-| `POST /testing/requests/:id/quote/approve`, `…/quote/reject` | Requesting buyer only (APPROVED account). Approve sets `fee` to the quoted total and moves the request to ASSIGNED. |
-| `GET /testing/requests/:id/quotes` | Requester, quoting lab, admin/moderator. **Never the seller** (404). |
-| `POST /testing/requests` (direct, from the Testing page) | Any APPROVED user. Milestone 5: no formula fee (lab quotes), and a listing owned by someone else is refused (use the product-page flow so the seller confirms). |
-| `POST /testing/lab/requests/:id/results` | TESTING_AGENCY, own request, only while SAMPLE_COLLECTED / IN_PROGRESS. Report submission for seller-confirmed requests needs a result for every test. |
-| `GET /testing/requests/:id/reports`, `GET …/reports/:version/file` | Requester, issuing lab, admin/moderator: every submitted version. **Never the seller** (404); a seller only gets the latest shared results and `…/report-file`. Nothing is returned while the report is a draft. |
-| `POST /testing/lab/requests/:id/report/corrections` | TESTING_AGENCY, own COMPLETED request, reason required. Adds a version; submitted versions can never be changed or deleted (database trigger). |
-| `POST /testing/requests/:id/share` | Requesting buyer only. Opt-in (default off) to let the seller see results; the seller can then also download the report file (`GET …/report-file`) once COMPLETED. |
-| `GET /testing/requests/:id/history` | Requester, listing seller (quotation steps removed, quote statuses collapsed to REQUESTED), assigned lab (only from the point it was forwarded), admin/moderator. |
-| Lab endpoints (`requests/my?role=agency`, status, report, upload) | AWAITING_SELLER and SELLER_REJECTED requests are hidden from the lab (404). |
-| `GET /orders/:id` | Seller sees testing requests reduced to an allow-list (no fee/payment/report/quotation; quote statuses shown as REQUESTED); buyer unchanged. |
-
-
-## Milestone 6 – Website CMS
-| Route | Access |
-|---|---|
-| `GET /public/cms/bundle`, `GET /public/cms/pages/:key` | Public, read-only. Published revisions only: no draft, note, author or revision id is ever returned. `Cache-Control: public, max-age=60`. |
-| `GET /cms/admin/pages`, `GET /cms/admin/pages/:key`, `GET …/preview`, `GET …/revisions`, `GET …/revisions/:revisionId` | ADMIN only (moderators excluded). |
-| `PUT /cms/admin/pages/:key/draft` | ADMIN only. Plain text, registry keys only, per-field length limits, optimistic `baseVersion`. Audited (`CMS_DRAFT_SAVED`). |
-| `POST /cms/admin/pages/:key/publish` | ADMIN only. Needs `confirm: true` and the `revisionId` of the current draft. Audited (`CMS_PUBLISHED`). |
-| `POST /cms/admin/pages/:key/restore/:revisionId` | ADMIN only. Creates a new draft from an old revision; never publishes. Audited (`CMS_RESTORED`). |
+| GET | `/stock/admin/inconsistencies` | Stock | Staff: ADMIN |
+| GET | `/stock/receipts/:id` | Stock | Any logged-in session (read) |
+| GET | `/institutions/my` | Institutions | Staff: BANK |
+| POST | `/institutions/my` | Institutions | APPROVED account |
+| PUT | `/institutions/my` | Institutions | APPROVED account |
+| POST | `/institutions/my/submit` | Institutions | APPROVED account |
+| POST | `/institutions/my/documents` | Institutions | APPROVED account |
+| DELETE | `/institutions/my/documents/:docId` | Institutions | APPROVED account |
+| POST | `/institutions/my/members` | Institutions | APPROVED account |
+| PATCH | `/institutions/my/members/:memberId` | Institutions | APPROVED account |
+| GET | `/institutions/documents/:docId/url` | Institutions | Staff: BANK, ADMIN |
+| GET | `/institutions/admin/list` | InstitutionsAdmin | APPROVED account |
+| GET | `/institutions/admin/:id` | InstitutionsAdmin | APPROVED account |
+| POST | `/institutions/admin/:id/decision` | InstitutionsAdmin | APPROVED account |
+| PUT | `/institutions/admin/:id/licence` | InstitutionsAdmin | APPROVED account |
+| PATCH | `/institutions/admin/documents/:docId` | InstitutionsAdmin | APPROVED account |
+| GET | `/loans/products` | Loans | Public / token |
+| GET | `/loans/my` | Loans | APPROVED account |
+| POST | `/loans/eligibility` | Loans | APPROVED account |
+| POST | `/loans/applications` | Loans | APPROVED account |
+| GET | `/loans/applications/:id` | Loans | APPROVED account |
+| PUT | `/loans/applications/:id` | Loans | APPROVED account |
+| POST | `/loans/applications/:id/submit` | Loans | APPROVED account |
+| POST | `/loans/applications/:id/withdraw` | Loans | APPROVED account |
+| POST | `/loans/applications/:id/respond` | Loans | APPROVED account |
+| POST | `/loans/applications/:id/accept` | Loans | APPROVED account |
+| POST | `/loans/applications/:id/documents` | Loans | APPROVED account |
+| DELETE | `/loans/applications/:id/documents/:docId` | Loans | APPROVED account |
+| GET | `/loans/applications/:id/documents/:docId/url` | Loans | APPROVED account |
+| GET | `/loans/:id` | Loans | APPROVED account |
+| POST | `/loans/:id/confirm-receipt` | Loans | APPROVED account |
+| POST | `/loans/:id/payments` | Loans | APPROVED account |
+| POST | `/loans/:id/disputes` | Loans | APPROVED account |
+| GET | `/loans/:id/statement` | Loans | APPROVED account |
+| GET | `/bank/commodities` | Bank | APPROVED account |
+| GET | `/bank/products` | Bank | APPROVED account |
+| POST | `/bank/products` | Bank | APPROVED account |
+| PUT | `/bank/products/:id` | Bank | APPROVED account |
+| PATCH | `/bank/products/:id/status` | Bank | APPROVED account |
+| GET | `/bank/applications` | Bank | APPROVED account |
+| GET | `/bank/applications/:id` | Bank | APPROVED account |
+| GET | `/bank/applications/:id/kyc` | Bank | APPROVED account |
+| GET | `/bank/applications/:id/kyc/:docId/url` | Bank | APPROVED account |
+| POST | `/bank/applications/:id/review` | Bank | APPROVED account |
+| POST | `/bank/applications/:id/request-info` | Bank | APPROVED account |
+| POST | `/bank/applications/:id/approve` | Bank | APPROVED account |
+| POST | `/bank/applications/:id/reject` | Bank | APPROVED account |
+| POST | `/bank/applications/:id/documents` | Bank | APPROVED account |
+| GET | `/bank/loans` | Bank | APPROVED account |
+| GET | `/bank/loans/:id` | Bank | APPROVED account |
+| GET | `/bank/loans/:id/draft-schedule` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/disbursement` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/disbursement/confirm` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/cancel` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/payments` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/payments/:paymentId/verify` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/payments/:paymentId/reject` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/payments/:paymentId/reverse` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/charges` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/waivers` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/default` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/default/clear` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/partial-release` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/settlement` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/settlement/confirm` | Bank | APPROVED account |
+| POST | `/bank/loans/:id/disputes` | Bank | APPROVED account |
+| GET | `/warehouse-pledges/` | WarehousePledges | APPROVED account |
+| PUT | `/warehouse-pledges/receipts/:receiptId/ewr` | WarehousePledges | APPROVED account |
+| POST | `/warehouse-pledges/:id/acknowledge` | WarehousePledges | APPROVED account |
+| POST | `/warehouse-pledges/:id/releases/:releaseId/acknowledge` | WarehousePledges | APPROVED account |
+| POST | `/warehouse-pledges/:id/problem` | WarehousePledges | APPROVED account |
+| GET | `/loans-admin/overview` | LoansAdmin | APPROVED account |
+| GET | `/loans-admin/applications/:id` | LoansAdmin | APPROVED account |
+| POST | `/loans-admin/disputes/:id/resolve` | LoansAdmin | APPROVED account |
+| GET | `/loans-admin/warehouses` | LoansAdmin | APPROVED account |
+| PUT | `/loans-admin/warehouses/:id/accreditation` | LoansAdmin | APPROVED account |

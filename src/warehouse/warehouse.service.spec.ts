@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
@@ -65,6 +67,7 @@ describe('WarehouseService.applyLien', () => {
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       transaction: { create: jest.fn().mockResolvedValue({}) },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
       user: {
         findUnique: jest.fn().mockResolvedValue({ profile: { fullName: 'Owner One', businessName: null } }),
         findMany: jest.fn().mockResolvedValue([{ id: 'admin-1' }]),
@@ -75,7 +78,7 @@ describe('WarehouseService.applyLien', () => {
     notificationsStub.notify.mockClear();
 
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
 
     service = moduleRef.get(WarehouseService);
@@ -233,7 +236,7 @@ describe('WarehouseService.adminVerify', () => {
       },
     };
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
     service = moduleRef.get(WarehouseService);
   });

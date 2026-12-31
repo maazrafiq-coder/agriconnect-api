@@ -11,7 +11,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
  *      so role-only checks (RolesGuard and the inline ones in services) are safe.
  */
 const STAFF = ['ADMIN', 'MODERATOR'];
-const PUBLIC = ['FARMER', 'TRADER', 'MILLER', 'EXPORTER', 'BUYER', 'TRANSPORTER', 'WAREHOUSE', 'TESTING_AGENCY'];
+const PUBLIC = ['FARMER', 'TRADER', 'MILLER', 'EXPORTER', 'BUYER', 'TRANSPORTER', 'WAREHOUSE', 'TESTING_AGENCY', 'BANK'];
 const UNAPPROVED = ['SUBMITTED', 'RECOMMENDED', 'INFO_REQUESTED', 'REJECTED'];
 const unapprovedStaff = STAFF.flatMap((role) => UNAPPROVED.map((kycStatus) => [role, kycStatus]));
 
@@ -27,7 +27,7 @@ describe('public registration roles', () => {
     await expect(validate(role)).resolves.toMatchObject({ role });
   });
 
-  it.each([...STAFF, 'BANK', 'INSURANCE', 'INVESTOR', 'SELLER', 'admin', '', undefined, null, ['ADMIN']])('refuses %p', async (role) => {
+  it.each([...STAFF, 'INSURANCE', 'INVESTOR', 'SELLER', 'admin', '', undefined, null, ['ADMIN']])('refuses %p', async (role) => {
     await expect(validate(role)).rejects.toMatchObject({ status: 400 });
   });
 });

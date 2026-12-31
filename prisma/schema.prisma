@@ -573,6 +573,11 @@ model User {
   bookingMessages   BookingMessage[]
   offerMessages     OfferMessage[]
 
+  // ── eLoan (M1) ───────────────────────────────────────────────────────────
+  institutionMembership InstitutionMember?
+  loanApplications      LoanApplication[]
+  loans                 Loan[]
+
   // ── Testing / transport as requester ─────────────────────────────────────
   testingRequests   TestingRequest[]  @relation("TestingRequester")
   transportRequests TransportRequest[] @relation("TransportRequester")
@@ -706,6 +711,8 @@ model Product {
   // Follow-up to M7: stage of a non-rice crop, chosen from the crop catalogue
   // (CropStage.name). Rice listings keep their stage in riceDetails.stage.
   stageName        String?
+  // Set when the seller lists goods held under a warehouse receipt, so pledged stock cannot be sold.
+  receiptId        String?
   status           ProductStatus   @default(DRAFT)
   rejectionNote    String?         // set by admin when status = REJECTED
   viewCount        Int             @default(0)
@@ -718,6 +725,7 @@ model Product {
   certDocuments    ProductDocument[]
   offers           Offer[]
   savedBy          SavedProduct[]
+  receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
   ratings          Rating[]
 
   @@index([sellerId])
@@ -728,6 +736,7 @@ model Product {
   @@map("products")
   @@index([sellerId, status])
   @@index([stageName])
+  @@index([receiptId])
 }
 
 model RiceProductDetail {
@@ -1070,6 +1079,9 @@ model WarehouseProfile {
   // this warehouse accepts but has no entry for here just falls back to
   // pricePerTonMonth (see resolveRatePerTonMonth() in warehouse.service.ts).
   ratesByCommodity    Json?
+  // eLoan: accreditation under the electronic warehouse receipt system, recorded by an admin.
+  accreditationNumber    String?
+  accreditationExpiresAt DateTime?
   // Rate for the booking-time "include insurance" option (per ton per
   // month, same unit as pricePerTonMonth). Null/unset means the operator
   // hasn't priced insurance yet, so bookStorage() refuses
@@ -1103,6 +1115,7 @@ model WarehouseProfile {
   invoices            WarehouseInvoice[]
   goodsReceiptNotes   GoodsReceiptNote[]
   gateOutPasses       GateOutPass[]
+  loanPledges         LoanPledge[]
 
   @@index([province])
   @@index([type])
@@ -1211,6 +1224,8 @@ model WarehouseReceipt {
   marketValue    Decimal       @db.Decimal(16, 2)
   status         ReceiptStatus @default(ACTIVE)
   pdfUrl         String?
+  // Number of the electronic warehouse receipt (EWR) issued outside AgriConnect, when there is one.
+  externalEwrNumber String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -1219,6 +1234,11 @@ model WarehouseReceipt {
   owner          User             @relation(fields: [ownerId], references: [id])
   lien           BankLien?
   insurance      StorageInsurance?
+  holds          StockHold[]
+  movements      StockMovement[]
+  loanApplications LoanApplication[]
+  loanPledges    LoanPledge[]
+  listings       Product[]
 
   @@index([ownerId])
   @@index([status])
@@ -2134,4 +2154,599 @@ model CmsRevision {
   @@unique([pageId, version])
   @@index([pageId, status])
   @@map("cms_revisions")
+}
+
+// ─── STOCK LEDGER (M1) ────────────────────────────────────────────────────────
+// available = sum(movements) - active holds. Always read and written with the receipt row locked
+// (see src/stock/stock.service.ts). Movements are append-only (database trigger).
+enum StockHoldKind {
+  LOAN_PLEDGE
+  GATE_OUT
+}
+
+enum StockHoldStatus {
+  ACTIVE
+  RELEASED // goods are free again
+  CONSUMED // goods left the warehouse
+}
+
+enum StockMovementKind {
+  RECEIVED
+  RELEASED
+  ADJUSTMENT
+}
+
+model StockHold {
+  id            String          @id @default(uuid())
+  receiptId     String
+  kind          StockHoldKind
+  quantityTons  Decimal         @db.Decimal(14, 3)
+  status        StockHoldStatus @default(ACTIVE)
+  referenceType String // "loan_application" | "gate_out"
+  referenceId   String
+  createdById   String?
+  createdAt     DateTime        @default(now())
+  closedAt      DateTime?
+  closedById    String?
+
+  receipt WarehouseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@index([receiptId, status])
+  @@index([referenceType, referenceId])
+  @@map("stock_holds")
+}
+
+model StockMovement {
+  id            String            @id @default(uuid())
+  receiptId     String
+  kind          StockMovementKind
+  quantityTons  Decimal           @db.Decimal(14, 3) // signed: + in, - out
+  referenceType String
+  referenceId   String
+  note          String?
+  createdById   String?
+  createdAt     DateTime          @default(now())
+
+  receipt WarehouseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@unique([kind, referenceType, referenceId])
+  @@index([receiptId, createdAt])
+  @@map("stock_movements")
+}
+
+// ─── INSTITUTIONS (M1) ────────────────────────────────────────────────────────
+// Banks now, insurers in M3. A person needs an approved account AND an approved institution.
+enum InstitutionType {
+  BANK
+  INSURER
+}
+
+enum InstitutionStatus {
+  DRAFT
+  SUBMITTED
+  INFO_REQUESTED
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum InstitutionMemberRole {
+  MANAGER // institution details, staff and products; may also approve
+  APPROVER // decisions, disbursement and settlement confirmation
+  PREPARER // review, requests for information, prepares records for an approver
+}
+
+enum InstitutionDocumentStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model Institution {
+  id                 String            @id @default(uuid())
+  type               InstitutionType
+  name               String
+  licenceNumber      String
+  licenceAuthority   String
+  licenceExpiresAt   DateTime
+  registrationNumber String?
+  address            String
+  city               String
+  contactName        String
+  contactEmail       String
+  contactPhone       String
+  offersConventional Boolean           @default(false)
+  offersIslamic      Boolean           @default(false)
+  status             InstitutionStatus @default(DRAFT)
+  statusNote         String?
+  submittedAt        DateTime?
+  decidedAt          DateTime?
+  decidedById        String?
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  members          InstitutionMember[]
+  documents        InstitutionDocument[]
+  loanProducts     LoanProduct[]
+  loanApplications LoanApplication[]
+  loans            Loan[]
+
+  @@unique([type, licenceNumber])
+  @@index([type, status])
+  @@map("institutions")
+}
+
+model InstitutionMember {
+  id            String                @id @default(uuid())
+  institutionId String
+  userId        String                @unique // one institution per person
+  memberRole    InstitutionMemberRole
+  isActive      Boolean               @default(true)
+  addedById     String
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+  user        User        @relation(fields: [userId], references: [id])
+
+  @@index([institutionId])
+  @@map("institution_members")
+}
+
+model InstitutionDocument {
+  id            String                    @id @default(uuid())
+  institutionId String
+  docType       String
+  fileName      String
+  s3Key         String
+  mimeType      String
+  sizeBytes     Int
+  expiresAt     DateTime?
+  status        InstitutionDocumentStatus @default(PENDING)
+  reviewNote    String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  uploadedById  String
+  createdAt     DateTime                  @default(now())
+  removedAt     DateTime?
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+
+  @@index([institutionId])
+  @@map("institution_documents")
+}
+
+// ─── ELOAN (M1) ───────────────────────────────────────────────────────────────
+// AgriConnect records what the bank and borrower do outside the platform; it never holds or moves money.
+enum FinancingStructure {
+  CONVENTIONAL
+  ISLAMIC
+}
+
+enum LoanProductStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  WITHDRAWN
+}
+
+enum RepaymentType {
+  BULLET
+  INSTALMENTS
+  CUSTOM
+}
+
+enum LoanApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  INFO_REQUESTED
+  APPROVED
+  ACCEPTED // borrower accepted the agreement; the Loan row carries on from here
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+  CANCELLED
+}
+
+enum LoanStatus {
+  AWAITING_DISBURSEMENT
+  DISBURSEMENT_PREPARED // entered by one bank user, waiting for another to confirm
+  ACTIVE
+  DEFAULTED
+  SETTLED
+  CANCELLED
+}
+
+enum LoanDocumentKind {
+  BORROWER_DOCUMENT
+  SANCTION_LETTER
+  AGREEMENT
+  PAYMENT_PROOF
+  OTHER
+}
+
+enum LoanPaymentStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+  REVERSED
+}
+
+enum LoanComponent {
+  PRINCIPAL
+  MARKUP
+  CHARGES
+}
+
+enum LoanEntryType {
+  DISBURSEMENT
+  SCHEDULED_MARKUP
+  CHARGE
+  PAYMENT
+  WAIVER
+  REVERSAL
+}
+
+enum LoanPledgeStatus {
+  HELD // held when the application was submitted
+  PLEDGED // the warehouse confirmed it holds the goods for the bank
+  RELEASED
+}
+
+enum LoanStockReleaseStatus {
+  INSTRUCTED
+  ACKNOWLEDGED
+}
+
+enum LoanDisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+model LoanProduct {
+  id                          String             @id @default(uuid())
+  institutionId               String
+  name                        String
+  description                 String?
+  structure                   FinancingStructure
+  islamicMode                 String? // e.g. the mode approved by the bank's Shariah board
+  status                      LoanProductStatus  @default(DRAFT)
+  version                     Int                @default(1)
+  eligibleRoles               String[]
+  eligibleCommodities         String[] // normalised (trimmed, lower-case)
+  minAmount                   Decimal            @db.Decimal(16, 2)
+  maxAmount                   Decimal            @db.Decimal(16, 2)
+  financingPct                Decimal            @db.Decimal(5, 2)
+  minTenureMonths             Int
+  maxTenureMonths             Int
+  annualRatePct               Decimal            @db.Decimal(7, 4)
+  repaymentType               RepaymentType
+  instalmentEveryMonths       Int?
+  processingFeePct            Decimal            @default(0) @db.Decimal(5, 2)
+  processingFeeFixed          Decimal            @default(0) @db.Decimal(14, 2)
+  otherCharges                Json? // [{ label, amount }]
+  eligibilityCriteria         String?
+  requiredDocuments           String[]
+  earlySettlementTerms        String?
+  lateChargeTerms             String?
+  insuranceRequired           Boolean            @default(false)
+  insuranceTerms              String?
+  requiresVerifiedWarehouse   Boolean            @default(true)
+  requiresAccreditedWarehouse Boolean            @default(false)
+  requiresEwr                 Boolean            @default(false)
+  maxPriceAgeDays             Int?
+  createdById                 String
+  publishedAt                 DateTime?
+  createdAt                   DateTime           @default(now())
+  updatedAt                   DateTime           @updatedAt
+
+  institution  Institution       @relation(fields: [institutionId], references: [id])
+  applications LoanApplication[]
+
+  @@index([institutionId, status])
+  @@index([status])
+  @@map("loan_products")
+}
+
+model LoanApplication {
+  id                    String                @id @default(uuid())
+  applicationSeq        Int                   @unique @default(autoincrement())
+  applicationNumber     String                @unique
+  borrowerId            String
+  institutionId         String
+  productId             String
+  productVersion        Int
+  productSnapshot       Json
+  receiptId             String
+  status                LoanApplicationStatus @default(DRAFT)
+  clientRequestId       String?
+  // Assessment, recalculated by the server when the application is submitted.
+  collateralTons        Decimal               @db.Decimal(14, 3)
+  assessedPricePerTon   Decimal               @db.Decimal(14, 2)
+  assessedPriceDate     DateTime
+  assessedValue         Decimal               @db.Decimal(16, 2)
+  eligibleAmount        Decimal               @db.Decimal(16, 2)
+  requestedAmount       Decimal               @db.Decimal(16, 2)
+  requestedTenureMonths Int
+  purpose               String
+  declarationAt         DateTime? // borrower: goods are not sold, listed or pledged elsewhere
+  kycConsentAt          DateTime? // borrower: this bank may see my KYC details
+  submittedAt           DateTime?
+  // Decision. approvedTerms is frozen by a database trigger.
+  bankPricePerTon       Decimal?              @db.Decimal(14, 2)
+  approvedAmount        Decimal?              @db.Decimal(16, 2)
+  approvedTenureMonths  Int?
+  approvedTerms         Json?
+  approvalValidUntil    DateTime?
+  decidedAt             DateTime?
+  decidedById           String?
+  decisionNote          String?
+  agreementDocumentId   String?
+  acceptedAt            DateTime?
+  closedAt              DateTime?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  borrower    User             @relation(fields: [borrowerId], references: [id])
+  institution Institution      @relation(fields: [institutionId], references: [id])
+  product     LoanProduct      @relation(fields: [productId], references: [id])
+  receipt     WarehouseReceipt @relation(fields: [receiptId], references: [id])
+  loan        Loan?
+  pledge      LoanPledge?
+  documents   LoanDocument[]
+  events      LoanEvent[]
+
+  @@unique([borrowerId, clientRequestId])
+  @@index([borrowerId, status])
+  @@index([institutionId, status])
+  @@index([receiptId])
+  @@map("loan_applications")
+}
+
+model LoanDocument {
+  id            String           @id @default(uuid())
+  applicationId String
+  paymentId     String?
+  kind          LoanDocumentKind
+  label         String
+  fileName      String
+  s3Key         String
+  mimeType      String
+  sizeBytes     Int
+  uploadedById  String
+  createdAt     DateTime         @default(now())
+  removedAt     DateTime?
+
+  application LoanApplication @relation(fields: [applicationId], references: [id])
+  payment     LoanPayment?    @relation(fields: [paymentId], references: [id])
+
+  @@index([applicationId])
+  @@index([paymentId])
+  @@map("loan_documents")
+}
+
+// Append-only history of one application and its loan (database trigger).
+model LoanEvent {
+  id            String   @id @default(uuid())
+  applicationId String
+  type          String
+  actorId       String? // null = the system (scheduled job)
+  actorParty    String // BORROWER | BANK | WAREHOUSE | ADMIN | SYSTEM
+  note          String?
+  data          Json?
+  createdAt     DateTime @default(now())
+
+  application LoanApplication @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationId, createdAt])
+  @@map("loan_events")
+}
+
+model Loan {
+  id                        String     @id @default(uuid())
+  loanSeq                   Int        @unique @default(autoincrement())
+  loanNumber                String     @unique
+  applicationId             String     @unique
+  borrowerId                String
+  institutionId             String
+  principal                 Decimal    @db.Decimal(16, 2)
+  status                    LoanStatus @default(AWAITING_DISBURSEMENT)
+  // Disbursement: entered by one bank user, confirmed by another.
+  disbursementDate          DateTime?
+  disbursementReference     String?
+  disbursementMethod        String?
+  insuranceReference        String?
+  disbursementPreparedById  String?
+  disbursementPreparedAt    DateTime?
+  disbursementConfirmedById String?
+  disbursementConfirmedAt   DateTime?
+  borrowerConfirmedAt       DateTime?
+  startDate                 DateTime?
+  maturityDate              DateTime?
+  defaultedAt               DateTime?
+  defaultReason             String?
+  // Settlement: same two-person rule.
+  settlementPreparedById    String?
+  settlementPreparedAt      DateTime?
+  settlementReference       String?
+  settlementConfirmedById   String?
+  settledAt                 DateTime?
+  settlementS3Key           String?
+  cancelledAt               DateTime?
+  createdAt                 DateTime   @default(now())
+  updatedAt                 DateTime   @updatedAt
+
+  application LoanApplication    @relation(fields: [applicationId], references: [id])
+  borrower    User               @relation(fields: [borrowerId], references: [id])
+  institution Institution        @relation(fields: [institutionId], references: [id])
+  schedule    LoanScheduleItem[]
+  payments    LoanPayment[]
+  entries     LoanLedgerEntry[]
+  disputes    LoanDispute[]
+
+  @@index([borrowerId, status])
+  @@index([institutionId, status])
+  @@map("loans")
+}
+
+model LoanScheduleItem {
+  id        String   @id @default(uuid())
+  loanId    String
+  number    Int
+  dueDate   DateTime
+  principal Decimal  @db.Decimal(16, 2)
+  markup    Decimal  @db.Decimal(16, 2)
+  charges   Decimal  @default(0) @db.Decimal(16, 2)
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@unique([loanId, number])
+  @@index([dueDate])
+  @@map("loan_schedule_items")
+}
+
+model LoanPayment {
+  id              String            @id @default(uuid())
+  paymentSeq      Int               @unique @default(autoincrement())
+  paymentNumber   String            @unique
+  loanId          String
+  amount          Decimal           @db.Decimal(16, 2)
+  paidOn          DateTime
+  reference       String
+  note            String?
+  status          LoanPaymentStatus @default(REPORTED)
+  reportedById    String
+  reportedByBank  Boolean           @default(false)
+  clientRequestId String?
+  principalPart   Decimal?          @db.Decimal(16, 2)
+  markupPart      Decimal?          @db.Decimal(16, 2)
+  chargesPart     Decimal?          @db.Decimal(16, 2)
+  verifiedById    String?
+  verifiedAt      DateTime?
+  closedReason    String? // why it was rejected or reversed
+  closedById      String?
+  closedAt        DateTime?
+  createdAt       DateTime          @default(now())
+
+  loan      Loan           @relation(fields: [loanId], references: [id])
+  documents LoanDocument[]
+
+  @@unique([loanId, clientRequestId])
+  @@index([loanId, status])
+  @@map("loan_payments")
+}
+
+// Append-only (database trigger). Balance of a component = sum(amount): + owed, - paid or waived.
+model LoanLedgerEntry {
+  id          String        @id @default(uuid())
+  entrySeq    Int           @unique @default(autoincrement())
+  loanId      String
+  type        LoanEntryType
+  component   LoanComponent
+  amount      Decimal       @db.Decimal(16, 2)
+  description String
+  reference   String?
+  paymentId   String?
+  reversesId  String?       @unique
+  effectiveOn DateTime
+  createdById String
+  createdAt   DateTime      @default(now())
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@index([loanId, createdAt])
+  @@index([paymentId])
+  @@map("loan_ledger_entries")
+}
+
+model LoanPledge {
+  id               String           @id @default(uuid())
+  applicationId    String           @unique
+  receiptId        String
+  warehouseId      String
+  holdId           String // the StockHold that currently blocks the goods
+  quantityTons     Decimal          @db.Decimal(14, 3)
+  status           LoanPledgeStatus @default(HELD)
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+  releasedAt       DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  application LoanApplication    @relation(fields: [applicationId], references: [id])
+  receipt     WarehouseReceipt   @relation(fields: [receiptId], references: [id])
+  warehouse   WarehouseProfile   @relation(fields: [warehouseId], references: [id])
+  events      LoanPledgeEvent[]
+  releases    LoanStockRelease[]
+
+  @@index([receiptId, status])
+  @@index([warehouseId, status])
+  @@map("loan_pledges")
+}
+
+// Append-only (database trigger).
+model LoanPledgeEvent {
+  id         String   @id @default(uuid())
+  pledgeId   String
+  type       String // CREATED | ACKNOWLEDGED | RELEASE_INSTRUCTED | PARTIALLY_RELEASED | RELEASED | CANCELLED
+  tonsBefore Decimal  @db.Decimal(14, 3)
+  tonsAfter  Decimal  @db.Decimal(14, 3)
+  actorId    String?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  pledge LoanPledge @relation(fields: [pledgeId], references: [id])
+
+  @@index([pledgeId, createdAt])
+  @@map("loan_pledge_events")
+}
+
+model LoanStockRelease {
+  id               String                 @id @default(uuid())
+  releaseSeq       Int                    @unique @default(autoincrement())
+  releaseNumber    String                 @unique
+  pledgeId         String
+  quantityTons     Decimal                @db.Decimal(14, 3)
+  isFinal          Boolean                @default(false)
+  status           LoanStockReleaseStatus @default(INSTRUCTED)
+  instructedById   String
+  instructedAt     DateTime               @default(now())
+  note             String?
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+
+  pledge LoanPledge @relation(fields: [pledgeId], references: [id])
+
+  @@index([pledgeId, status])
+  @@map("loan_stock_releases")
+}
+
+// Operational problems only (e.g. money not received). An admin records the outcome; bank terms never change here.
+model LoanDispute {
+  id           String            @id @default(uuid())
+  loanId       String
+  raisedById   String
+  subject      String
+  description  String
+  status       LoanDisputeStatus @default(OPEN)
+  resolution   String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime          @default(now())
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@index([loanId])
+  @@index([status])
+  @@map("loan_disputes")
+}
+
+// One row per scheduled reminder already sent, so a repeated job never notifies twice.
+model ReminderLog {
+  key    String   @id
+  sentAt DateTime @default(now())
+
+  @@map("reminder_logs")
 }

@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
@@ -22,9 +24,9 @@ describe('WarehouseService — insurance is priced by the warehouse, not the bro
       $transaction: jest.fn().mockImplementation((fn: any) => fn(prisma)),
     };
     const ref = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StorageService, useValue: {} },
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: {} },
         { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } },
-        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn(), getPlatformFeePct: jest.fn() } }],
+        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn(), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn() } }],
     }).compile();
     service = ref.get(WarehouseService);
   });

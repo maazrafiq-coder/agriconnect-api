@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
@@ -9,9 +11,9 @@ import { SettingsService } from '../settings/settings.service';
 const notificationsStub = { notify: jest.fn().mockResolvedValue(undefined), notifyMany: jest.fn().mockResolvedValue(undefined) };
 
 /**
- * Recording the bank's clearance of a lien. Only the warehouse holding the
- * goods or an admin/moderator may do it — never the depositor, who would be
- * clearing their own collateral.
+ * Recording the bank's clearance of a lien. The warehouse holding the goods may only
+ * REPORT the bank's letter; an admin/moderator checks it and records the clearance.
+ * Never the depositor, who would be clearing their own collateral.
  */
 describe('WarehouseService.releaseLien (bank clearance)', () => {
   let service: WarehouseService;
@@ -29,14 +31,16 @@ describe('WarehouseService.releaseLien (bank clearance)', () => {
       bankLien: { findUnique: jest.fn().mockResolvedValue(lien()), update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       warehouseReceipt: { update: jest.fn().mockResolvedValue({}) },
       transaction: { create: jest.fn().mockResolvedValue({}) },
+      auditLog: { create: jest.fn().mockResolvedValue({}) },
+      user: { findMany: jest.fn().mockResolvedValue([{ id: 'admin-1' }]) },
       $transaction: jest.fn().mockImplementation((fn) => fn(prisma)),
     };
     const moduleRef = await Test.createTestingModule({
       providers: [
         WarehouseService,
-        { provide: PrismaService, useValue: prisma },
+        { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() },
         { provide: StorageService, useValue: {} },
-        { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
+        { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
       ],
     }).compile();
     service = moduleRef.get(WarehouseService);
@@ -69,12 +73,22 @@ describe('WarehouseService.releaseLien (bank clearance)', () => {
 
   it('loses cleanly to a concurrent clearance: no repayment is booked twice', async () => {
     prisma.bankLien.updateMany.mockResolvedValue({ count: 0 });
-    await expect(service.releaseLien('lien-1', 'operator-1', 'WAREHOUSE', 'REF-1')).rejects.toThrow(BadRequestException);
+    await expect(service.releaseLien('lien-1', 'admin-1', 'ADMIN', 'REF-1')).rejects.toThrow(BadRequestException);
     expect(prisma.transaction.create).not.toHaveBeenCalled();
     expect(notificationsStub.notifyMany).not.toHaveBeenCalled();
   });
 
-  it.each([['operator-1', 'WAREHOUSE'], ['admin-1', 'ADMIN'], ['mod-1', 'MODERATOR']])(
+  it('a warehouse can only report the reference: the goods stay on hold and staff are told', async () => {
+    const r: any = await service.releaseLien('lien-1', 'operator-1', 'WAREHOUSE', ' REF-1 ');
+    expect(r.pendingReview).toBe(true);
+    expect(prisma.bankLien.updateMany).toHaveBeenCalledWith({ where: { id: 'lien-1', status: 'ACTIVE' }, data: { releaseNote: 'REF-1' } });
+    expect(prisma.warehouseReceipt.update).not.toHaveBeenCalled();
+    expect(prisma.transaction.create).not.toHaveBeenCalled();
+    expect(notificationsStub.notifyMany.mock.calls[0][0].map((n: any) => n.userId)).toEqual(['admin-1']);
+    expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({ action: 'lien_clearance_reported', userId: 'operator-1' });
+  });
+
+  it.each([['admin-1', 'ADMIN'], ['mod-1', 'MODERATOR']])(
     'lets %s (%s) record clearance, frees the receipt, and notifies both sides',
     async (userId, role) => {
       await service.releaseLien('lien-1', userId, role, ' NBP/REL/2026/118 ');
@@ -88,6 +102,7 @@ describe('WarehouseService.releaseLien (bank clearance)', () => {
       expect(prisma.transaction.create.mock.calls[0][0].data).toMatchObject({
         userId: 'owner-1', type: 'LOAN_REPAYMENT', amount: 500000, referenceId: 'lien-1', referenceType: 'lien',
       });
+      expect(prisma.auditLog.create.mock.calls[0][0].data).toMatchObject({ action: 'lien_cleared', userId });
       const sent = notificationsStub.notifyMany.mock.calls[0][0];
       expect(sent.map((n: any) => n.userId).sort()).toEqual(['operator-1', 'owner-1']);
     },

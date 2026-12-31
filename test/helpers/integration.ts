@@ -11,6 +11,7 @@ import { PrismaClient } from '@prisma/client';
 import { NotificationsService } from '../../src/notifications/notifications.service';
 import { SettingsService } from '../../src/settings/settings.service';
 import { OffersService, OrdersService } from '../../src/offers/offers.service';
+import { StockService } from '../../src/stock/stock.service';
 import { WarehouseService } from '../../src/warehouse/warehouse.service';
 
 export const TEST_DB_URL = process.env.TEST_DATABASE_URL;
@@ -30,16 +31,19 @@ export function buildServices(prisma: PrismaClient) {
   const p = prisma as any;
   const notifications = new NotificationsService(p);
   const settings = new SettingsService(p);
+  const stock = new StockService(p);
   const storage: any = {
     putObject: async () => undefined,
     getPresignedUrl: async () => 'https://example.test/signed',
   };
   return {
+    stock,
+    storage,
     notifications,
     settings,
     offers: new OffersService(p, settings, notifications),
     orders: new OrdersService(p, notifications),
-    warehouse: new WarehouseService(p, storage, notifications, settings),
+    warehouse: new WarehouseService(p, storage, notifications, settings, stock),
   };
 }
 

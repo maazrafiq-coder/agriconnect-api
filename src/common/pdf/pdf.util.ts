@@ -29,6 +29,7 @@ export interface PdfDocumentSpec {
   lineItems: PdfLineItem[];
   schedule?: PdfScheduleRow[];
   totalLabel?: string;
+  statement?: boolean; // a record of money already paid: shows a total, but is not an invoice
   totalAmount?: number;
   footerNote?: string;
 }
@@ -68,7 +69,8 @@ export function renderPdfDocument(spec: PdfDocumentSpec): Promise<Buffer> {
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
 
-    const isInvoice = spec.totalAmount !== undefined;
+    const hasTotal = spec.totalAmount !== undefined;
+    const isInvoice = hasTotal && !spec.statement;
     let y = 0;
     const font = (size: number, color = INK, bold = false) => doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(size).fillColor(color);
     // Draws wrapped text and returns its height.
@@ -167,7 +169,7 @@ export function renderPdfDocument(spec: PdfDocumentSpec): Promise<Buffer> {
     });
 
     // ── Total ──
-    if (isInvoice) {
+    if (hasTotal) {
       room(44); y += 10;
       doc.rect(RIGHT - 260, y, 260, 28).fill(TINT);
       font(9.5, INK, true); put(spec.totalLabel || 'Total', RIGHT - 250, y + 9, 100);

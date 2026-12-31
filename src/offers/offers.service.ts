@@ -11,6 +11,7 @@ import { randomUUID } from 'crypto';
 import { hideDraftReport, sellerSafeStatus } from '../testing/testing-status.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import { assertNotPledged } from '../stock/stock.service';
 import { decideAcceptance, initialOrderStatus } from './order-acceptance.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { NotificationType, OfferStatus, OfferRoundStatus, OrderStatus, ProductStatus, TransactionType } from '@prisma/client';
@@ -383,6 +384,9 @@ export class OffersService {
       if (round.proposerRole === role) {
         throw new BadRequestException('You proposed the current terms - the other party has to accept them.');
       }
+
+      // A listing taken from a warehouse receipt cannot be sold while its goods are pledged to a bank.
+      await assertNotPledged(tx, (pre.product as any).receiptId);
 
       const unitPrice = Number(round.price);
       const quantity = round.quantity;

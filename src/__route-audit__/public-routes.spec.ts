@@ -68,6 +68,8 @@ const EXPECTED_PUBLIC = [
   'GET /testing/agencies/:userId', 'GET /transport/providers/:userId',
   // shipment tracking by unguessable id
   'GET /transport/track/:id',
+  // eLoan: published bank products only (no applicant or bank-internal data)
+  'GET /loans/products',
   // probes
   'GET /health', 'GET /health/live', 'GET /health/ready',
 ];

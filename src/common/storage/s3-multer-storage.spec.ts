@@ -116,6 +116,15 @@ describe('s3MulterStorage', () => {
     });
   });
 
+  it('answers a wrong file type as a 400 with a readable reason, not a server error', (done) => {
+    const engine = s3MulterStorage(config, { folder: 'kyc', filenamePrefix: 'kyc' });
+    (engine as any)._handleFile({}, makeFile('page.pdf', Buffer.from('<html>')), (err: any) => {
+      expect(err.getStatus()).toBe(400);
+      expect(err.message).toMatch(/Only genuine JPG, PNG, and PDF/);
+      done();
+    });
+  });
+
   // Milestone 1
   it('reports the VERIFIED mime type (from the bytes) back to the caller', (done) => {
     const engine = s3MulterStorage(config, { folder: 'products', filenamePrefix: 'product' });

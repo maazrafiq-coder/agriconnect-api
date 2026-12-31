@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 
@@ -34,7 +36,7 @@ describe('ProductsService media (Milestone 1)', () => {
     const mod = await Test.createTestingModule({
       providers: [
         ProductsService,
-        { provide: PrismaService, useValue: prisma },
+        { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() },
         { provide: StorageService, useValue: storage },
         { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } },
       ],

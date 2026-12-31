@@ -9,6 +9,7 @@ import { ProductStatus, OrderStatus, NotificationType, RiceStage } from '@prisma
 import { STAGE_LABELS, splitStageFilter, stageFromText, stagesMatchingSearch } from './stage.util';
 import { recordAudit } from '../common/utils/audit.util';
 import { NotificationsService } from '../notifications/notifications.service';
+import { StockService } from '../stock/stock.service';
 
 import { destination } from '../notifications/destinations';
 import { normalizePaymentTerms } from '../offers/terms/payment-terms';
@@ -19,6 +20,7 @@ export class ProductsService {
     private prisma: PrismaService,
     private storage: StorageService,
     private notifications: NotificationsService,
+    private stock: StockService,
   ) {}
 
   // Round 2, Milestone 4 — every product query below includes `media`
@@ -77,7 +79,7 @@ export class ProductsService {
     }
 
     const resolvedStage = riceDetails ? null : await this.resolveStageName(productData.category, stageName);
-    const product = await this.prisma.product.create({
+    const create = (db: any) => db.product.create({
       data: {
         ...productData,
         ...(resolvedStage && { stageName: resolvedStage }),
@@ -99,8 +101,12 @@ export class ProductsService {
         seller: { select: { id: true, profile: { select: { fullName: true, city: true } }, kycStatus: true } },
       },
     });
-
-    return product;
+    if (!productData.receiptId) return create(this.prisma);
+    // Goods listed from a warehouse receipt must be the seller's, free, and not pledged to a bank.
+    return this.prisma.$transaction(async (tx) => {
+      await this.stock.assertListable(tx, { receiptId: productData.receiptId as string, sellerId, quantity: productData.quantity, unit: productData.unit, category: productData.category });
+      return create(tx);
+    });
   }
 
   // ─── FIND ALL (with search & filters) ─────────────────────────────────────
@@ -432,7 +438,7 @@ export class ProductsService {
       throw new BadRequestException('Minimum order cannot be more than the quantity available.');
     }
 
-    return this.prisma.product.update({
+    const save = (db: any) => db.product.update({
       where: { id },
       data: {
         ...fields,
@@ -446,6 +452,11 @@ export class ProductsService {
         ...(resubmitting && { status: ProductStatus.PENDING_REVIEW, rejectionNote: null }),
       },
       include: { riceDetails: true },
+    });
+    if (!product.receiptId || (fields.quantity === undefined && !resubmitting)) return save(this.prisma);
+    return this.prisma.$transaction(async (tx) => {
+      await this.stock.assertListable(tx, { receiptId: product.receiptId as string, sellerId, quantity: nextQty, unit: (fields as any).unit ?? product.unit, category: product.category, productId: id });
+      return save(tx);
     });
   }
 
@@ -503,7 +514,17 @@ export class ProductsService {
       );
     }
 
-    return this.prisma.product.update({ where: { id }, data: { status } });
+    if (status !== ProductStatus.ACTIVE) return this.prisma.product.update({ where: { id }, data: { status } });
+    return this.goLive(product, { status });
+  }
+
+  // Every path that puts a listing on sale: its goods must still be free and not pledged to a bank.
+  private async goLive(p: { id: string; receiptId?: string | null; sellerId: string; quantity: number; unit: string; category: string }, data: any) {
+    if (!p.receiptId) return this.prisma.product.update({ where: { id: p.id }, data });
+    return this.prisma.$transaction(async (tx) => {
+      await this.stock.assertListable(tx, { receiptId: p.receiptId as string, sellerId: p.sellerId, quantity: p.quantity, unit: p.unit, category: p.category, productId: p.id });
+      return tx.product.update({ where: { id: p.id }, data });
+    });
   }
 
   // ─── UPLOAD MEDIA ─────────────────────────────────────────────────────────
@@ -712,10 +733,7 @@ export class ProductsService {
   async adminApprove(productId: string, actorId?: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found');
-    const updated = await this.prisma.product.update({
-      where: { id: productId },
-      data: { status: ProductStatus.ACTIVE, rejectionNote: null },
-    });
+    const updated = await this.goLive(product, { status: ProductStatus.ACTIVE, rejectionNote: null });
     await recordAudit(this.prisma, actorId, 'product_approved', 'product', productId);
     await this.notifications.notify({
       userId: product.sellerId,
@@ -773,7 +791,7 @@ export class ProductsService {
   async adminRestore(productId: string, actorId?: string) {
     const product = await this.prisma.product.findUnique({ where: { id: productId } });
     if (!product) throw new NotFoundException('Product not found');
-    const restored = await this.prisma.product.update({ where: { id: productId }, data: { status: ProductStatus.ACTIVE } });
+    const restored = await this.goLive(product, { status: ProductStatus.ACTIVE });
     await recordAudit(this.prisma, actorId, 'product_restored', 'product', productId);
     return restored;
   }
