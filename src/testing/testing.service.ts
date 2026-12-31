@@ -24,7 +24,7 @@ const LAB_INVOICES = {
 const SAMPLE_BOOKED = 'This sample already has a transport request. Cancel it before requesting another.';
 
 import { destination } from '../notifications/destinations';
-import { logisticsBlockReason, counterpartyOf } from '../offers/order-logistics.util';
+import { logisticsBlockReason, counterpartyOf, isOrderParty } from '../offers/order-logistics.util';
 export class CreateTestingRequestDto extends SampleArrangementDto {
   @IsString() agencyId: string;
   @IsOptional() @IsString() productId?: string;
@@ -231,6 +231,11 @@ export class TestingService {
       if (product.sellerId !== requesterId) {
         throw new BadRequestException("To test another seller's listing, use 'Request lab test' on the product page so the seller can confirm availability");
       }
+    }
+    // A test may only be linked to the requester's own order. Same answer for "no such order" and "not yours".
+    if (dto.orderId) {
+      const order: any = await this.prisma.order.findUnique({ where: { id: dto.orderId }, select: { buyerId: true, sellerId: true } });
+      if (!order || !isOrderParty(order, requesterId)) throw new NotFoundException('Order not found');
     }
     const fee = 0;
     const requestedMetrics = dto.servicesRequested.map((name) => ({ id: name, name, unit: null, valueType: null }));

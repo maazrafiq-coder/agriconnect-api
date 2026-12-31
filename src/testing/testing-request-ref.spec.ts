@@ -32,6 +32,16 @@ describe('lab request reference + idempotency', () => {
     await expect(svc.createRequest('buyer', { agencyId: 'lab', productId: 'p-own', servicesRequested: ['MOISTURE'] } as any)).resolves.toBeDefined();
   });
 
+  it("a test can only be linked to the requester's own order, and order ids cannot be probed", async () => {
+    const { svc, db } = setup(); const base = { agencyId: 'lab', servicesRequested: ['MOISTURE'] };
+    db.order.seed({ id: 'o1', buyerId: 'buyer', sellerId: 'seller' });
+    for (const [who, orderId] of [['stranger', 'o1'], ['buyer', 'ghost']]) {
+      await expect(svc.createRequest(who, { ...base, orderId } as any)).rejects.toThrow('Order not found');
+    }
+    expect(db.testingRequest.rows).toHaveLength(0);
+    for (const who of ['buyer', 'seller']) await expect(svc.createRequest(who, { ...base, orderId: 'o1' } as any)).resolves.toMatchObject({ orderId: 'o1' });
+  });
+
   it('records the sample arrangement and needs a collection address unless the requester brings the sample', async () => {
     const { svc } = setup(); const base = { agencyId: 'lab', servicesRequested: ['MOISTURE'] };
     await expect(svc.createRequest('buyer', { ...base, sampleArrangedBy: 'LAB', sampleMethod: 'SELF' } as any)).rejects.toThrow(/collected from/);
