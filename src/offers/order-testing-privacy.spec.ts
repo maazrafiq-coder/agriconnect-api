@@ -16,7 +16,15 @@ describe('OrdersService.findOne — laboratory price privacy', () => {
     seller: { profile: { city: 'Lahore', addressGps: '31.5,74.3' } }, buyer: { profile: { city: 'Karachi', addressGps: '24.8,67.0' } } });
 
   beforeEach(async () => {
-    const prisma: any = { order: { findUnique: jest.fn().mockImplementation(async () => order()) } };
+    const prisma: any = { order: { findUnique: jest.fn().mockImplementation(async ({ include }: any) => {
+      // Like the real database: a `select` returns only the fields it names.
+      const o: any = order();
+      for (const side of ['seller', 'buyer']) {
+        const fields = include[side].select.profile.select;
+        if (fields) o[side].profile = Object.fromEntries(Object.entries(o[side].profile).filter(([k]) => fields[k]));
+      }
+      return o;
+    }) } };
     const mod = await Test.createTestingModule({
       providers: [OrdersService, { provide: PrismaService, useValue: prisma }, { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } }],
     }).compile();
