@@ -20,7 +20,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { destination } from '../notifications/destinations';
 import { recordAudit } from '../common/utils/audit.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
-import { renderPdfDocument, PdfLineItem } from '../common/pdf/pdf.util';
+import { pdfDate, renderPdfDocument } from '../common/pdf/pdf.util';
 import { buildInvoiceDraft, invoicePreviewToken } from './invoice-draft.util';
 import {
   IsString, IsOptional, IsBoolean, MinLength, MaxLength,
@@ -293,23 +293,24 @@ export class SellerInvoiceService {
 
     const schedule = this.liveSchedule(inv, inv.order);
     const sp = inv.seller?.profile as any; const bp = inv.buyer?.profile as any;
-    const lineItems: PdfLineItem[] = [{ label: inv.itemDescription, amount: Number(inv.orderAmount) }];
-    schedule.forEach((s) => lineItems.push({
-      label: `   ${s.label}: ₨${s.amount.toLocaleString('en-PK', { minimumFractionDigits: 2 })} - ${s.dueRule}${s.dueDate ? ` (${s.dueDate.toLocaleDateString('en-GB')})` : ''}`,
-    }));
+    // itemDescription is "<name> - <quantity> <unit> @ <price>" (invoice-draft.util); the table has its own columns for the rest.
+    const [, name, unit] = /^(.*) - [\d.]+ (.*) @ [^@]*$/.exec(inv.itemDescription) ?? [null, inv.itemDescription, ''];
+    const due = schedule.every((s) => s.dueDate) ? finalDueDate(schedule) : null;
     const pdf = await renderPdfDocument({
       documentTitle: 'INVOICE',
       documentNumber: inv.invoiceNumber,
       issuedAt: inv.issuedAt,
+      dueText: due ? pdfDate(due) : 'Per payment terms',
       fromLines: [sp?.businessName || sp?.fullName || 'Seller', sp?.address || '', sp?.city || ''].filter(Boolean),
       toLines: [bp?.businessName || bp?.fullName || 'Buyer', bp?.address || '', bp?.city || ''].filter(Boolean),
       meta: [
-        ['Order', inv.orderId.slice(0, 8).toUpperCase()],
+        ['Order', (inv.order as any).orderNumber || inv.orderId.slice(0, 8).toUpperCase()],
         ['Payment terms', describeTerms(inv.paymentTermsSnapshot as any)],
         ...(inv.version > 1 ? [['Version', `${inv.version} (replaces an earlier invoice)`] as [string, string]] : []),
       ],
-      lineItems,
-      totalLabel: 'TOTAL AMOUNT DUE',
+      lineItems: [{ label: name!, quantity: `${Number(inv.quantity).toLocaleString('en-US')} ${unit}`.trim(), rate: Number(inv.unitPrice), amount: Number(inv.orderAmount) }],
+      schedule: schedule.map((s) => ({ label: s.label, due: `${s.dueRule}${s.dueDate ? ` (${pdfDate(s.dueDate)})` : ''}`, amount: s.amount })),
+      totalLabel: 'Total due',
       totalAmount: Number(inv.orderAmount),
       footerNote: 'Pay the seller directly and submit your payment reference on AgriConnect. The seller confirms receipt. This is not a receipt of payment.',
     });

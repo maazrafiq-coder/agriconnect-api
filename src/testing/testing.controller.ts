@@ -15,6 +15,7 @@ import { Headers } from '@nestjs/common';
 import { TestingResultsService, SaveResultsDto, ShareResultsDto } from './testing-results.service';
 import { TestingReportService, AmendReportFormDto } from './testing-report.service';
 import { TestingQuoteService, SendQuoteDto, LabDeclineDto, QuoteResponseDto, QuoteRejectDto } from './testing-quote.service';
+import { SampleMethodDto } from './sample-arrangement.util';
 import { IDEM } from '../transport/transport.shared';
 
 // ─── TESTING CONTROLLER ───────────────────────────────────────────────────────
@@ -95,6 +96,11 @@ export class TestingController {
   @Post('lab/requests/:id/decline')
   @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
   labDecline(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: LabDeclineDto) { return this.quotes.decline(userId, id, dto); }
+
+  // The laboratory decides how it collects a sample it arranges: { method: SELF | TRANSPORT }
+  @Post('lab/requests/:id/sample-method')
+  @UseGuards(ApprovedUserGuard, RolesGuard) @Roles('TESTING_AGENCY')
+  setSampleMethod(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SampleMethodDto) { return this.flow.setSampleMethod(userId, id, dto.method); }
 
   @Post('requests/:id/quote/approve')
   @RequireApproved()

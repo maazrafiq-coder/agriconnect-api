@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, BadRequestException, ForbiddenException } from '@nestjs/common';
 import { IsString, IsOptional, IsArray, IsUUID, IsDateString, IsBoolean, IsNumber, Min, MaxLength, ArrayMinSize, ArrayMaxSize } from 'class-validator';
-import { NotificationType } from '@prisma/client';
+import { NotificationType, SampleMethod } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -105,7 +105,7 @@ export class TestingFlowService {
     if (byLab.size) {
       const labs = await this.prisma.testingAgencyProfile.findMany({ where: { userId: { in: [...byLab.keys()] }, isActive: true } });
       out.labs = labs.map((l: any) => ({
-        agencyId: l.userId, name: l.name, city: l.city, province: l.province, sampleAddress: l.sampleAddress ?? null, isVerified: l.isVerified, rating: l.rating,
+        agencyId: l.userId, name: l.name, city: l.city, province: l.province, sampleAddress: l.sampleAddress ?? null, gpsCoordinates: l.gpsCoordinates ?? null, isVerified: l.isVerified, rating: l.rating,
         metrics: [...byLab.get(l.userId)!.values()],
       })).sort((a: any, b: any) => Number(b.isVerified) - Number(a.isVerified) || b.metrics.length - a.metrics.length);
     }
@@ -167,6 +167,33 @@ export class TestingFlowService {
       data: destination('/seller', { tab: 'testing', entityType: 'testing', entityId: created.id }),
     });
     return this.buyerView(created);
+  }
+
+  // ── laboratory: how it will collect a sample it arranges ─────────────────
+  // Allowed until the sample is collected, and only while no transport is booked for it.
+  async setSampleMethod(labId: string, id: string, method: SampleMethod) {
+    const r = await this.prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT "id" FROM "testing_requests" WHERE "id" = ${id} FOR UPDATE`; // same lock as a transport booking
+      const t = await tx.testingRequest.findUnique({ where: { id } });
+      if (!t || t.agencyId !== labId || ['AWAITING_SELLER', 'SELLER_REJECTED'].includes(t.status)) throw new NotFoundException('Request not found');
+      if (t.sampleArrangedBy !== 'LAB') throw new BadRequestException('The requester arranges this sample');
+      if (!['REQUESTED', 'QUOTED', 'QUOTE_REJECTED', 'QUOTE_EXPIRED', 'ASSIGNED'].includes(t.status)) throw new BadRequestException('The sample arrangement can no longer be changed');
+      if (t.sampleMethod === method) return null;
+      const booked = await tx.transportRequest.findFirst({ where: { testingRequestId: id, status: { not: 'CANCELLED' } } });
+      if (booked) throw new BadRequestException('Cancel the sample transport request first');
+      await tx.testingRequest.update({ where: { id }, data: { sampleMethod: method } });
+      return t;
+    });
+    if (!r) return { id, sampleMethod: method };
+    const lab = await this.prisma.testingAgencyProfile.findUnique({ where: { userId: labId } });
+    const name = lab?.name ?? 'The laboratory';
+    const text = method === 'SELF' ? 'will collect the sample with its own staff' : 'will use a transport service to collect the sample';
+    await this.recordEvent({ requestId: id, from: r.status, to: r.status, actorId: labId, actorRole: 'LAB', actorName: name, comment: `The laboratory ${text}` });
+    const target = { tab: 'testing', entityType: 'testing' as const, entityId: id };
+    for (const [userId, route] of [[r.requesterId, '/buyer'], [r.sellerId, '/seller']] as const) {
+      if (userId) await this.notifications.notify({ userId, type: NotificationType.TESTING_UPDATE, title: `Sample collection - ${r.requestNumber}`, body: `${name} ${text}.`, data: destination(route, target) });
+    }
+    return { id, sampleMethod: method };
   }
 
   // ── seller ────────────────────────────────────────────────────────────────

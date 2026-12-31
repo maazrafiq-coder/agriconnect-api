@@ -43,6 +43,7 @@ const RELATIONS: Record<string, Record<string, { to: string; fk: string; many?: 
     disputes: { to: 'transportDispute', fk: 'requestId', many: true },
   },
   transportInvoice: { request: { to: 'transportRequest', fk: 'requestId' } },
+  labInvoice: { request: { to: 'testingRequest', fk: 'requestId' } },
   transportDispute: { request: { to: 'transportRequest', fk: 'requestId' } },
   sellerInvoice: { order: { to: 'order', fk: 'orderId' }, seller: { to: 'user', fk: 'sellerId' }, buyer: { to: 'user', fk: 'buyerId' } },
 };
@@ -130,6 +131,9 @@ export function makeFakePrisma() {
     transportRequest: table('transportRequest', () => ({ status: 'REQUESTED', providerId: null, agreedPrice: null, quotedPrice: null, driverName: null, driverPhone: null, vehicleRegNo: null }), [['requesterId', 'clientRequestId']]),
     transportQuoteRound: table('transportQuoteRound', () => ({ status: 'CURRENT' }), [['requestId', 'roundNo'], ['requestId', 'clientRequestId']]),
     transportInvoice: table('transportInvoice', () => ({ status: 'ISSUED', version: 1 })),
+    labInvoice: table('labInvoice', () => ({ status: 'ISSUED', version: 1 })),
+    testingQuote: table('testingQuote'),
+    testingStatusEvent: table('testingStatusEvent'),
     transportDispute: table('transportDispute', () => ({ status: 'OPEN' }), [['requestId', 'clientRequestId']]),
     testingAgencyProfile: table('testingAgencyProfile'),
     transportProfile: table('transportProfile'),
@@ -174,6 +178,12 @@ export function makeFakePrisma() {
   db.transportInvoice.create = async (args: any) => {
     if ((args.data.status ?? 'ISSUED') !== 'VOID' && db.transportInvoice.rows.some((r: Row) => r.requestId === args.data.requestId && r.status !== 'VOID')) throw conflict('one live invoice per request');
     return oTi({ data: { invoiceSeq: ++tinvSeq, issuedAt: new Date(), ...args.data } });
+  };
+  let linvSeq = 0;
+  const oLi = db.labInvoice.create;
+  db.labInvoice.create = async (args: any) => {
+    if (db.labInvoice.rows.some((r: Row) => r.requestId === args.data.requestId && r.status !== 'VOID')) throw conflict('one live invoice per test');
+    return oLi({ data: { invoiceSeq: ++linvSeq, issuedAt: new Date(), ...args.data } });
   };
   const oTd = db.transportDispute.create;
   db.transportDispute.create = async (args: any) => {

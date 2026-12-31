@@ -6,6 +6,7 @@ import {
   WarehouseQueryDto, ApplyLienDto, ConfirmLienDto, BuyInsuranceDto,
   RejectBookingDto, CancelBookingDto, PostBookingMessageDto,
 } from './warehouse.service';
+import { InvoiceReasonDto, SubmitTransportPaymentDto } from '../transport/transport-invoice.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
 import { RequireApproved } from '../common/guards/approved-user.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
@@ -201,6 +202,19 @@ export class WarehouseController {
     @Body('paymentReference') paymentReference?: string,
   ) {
     return this.warehouseService.confirmInvoicePayment(userId, userRole, id, paymentReference);
+  }
+
+  // The depositor reports a payment; the operator confirms it above, or sends it back below.
+  @Post('invoices/:id/submit-payment')
+  @RequireApproved()
+  submitInvoicePayment(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: SubmitTransportPaymentDto) {
+    return this.warehouseService.submitInvoicePayment(userId, id, dto);
+  }
+
+  @Post('invoices/:id/reject-payment')
+  @RequireApproved()
+  rejectInvoicePayment(@Param('id') id: string, @CurrentUser('id') userId: string, @Body() dto: InvoiceReasonDto) {
+    return this.warehouseService.rejectInvoicePayment(userId, id, dto.reason);
   }
 
   // ─── GOODS RECEIPT NOTE (issued automatically by issueReceipt above) ───────

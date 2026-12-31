@@ -12,7 +12,8 @@ describe('OrdersService.findOne — laboratory price privacy', () => {
     scheduledDate: null, sampleLocation: 'Godown', createdAt: new Date(), fee: 12345, paymentStatus: 'UNPAID', reportData: { x: 1 },
     agency: { name: 'Lab One', city: 'Lahore', user: { profile: { fullName: 'Owner Name' } } },
   }];
-  const order = () => ({ id: 'o1', sellerId: 'seller-1', buyerId: 'buyer-1', totalAmount: 100, paymentTermsSnapshot: null, testingRequests: testing.map((t) => ({ ...t })) });
+  const order = () => ({ id: 'o1', sellerId: 'seller-1', buyerId: 'buyer-1', totalAmount: 100, paymentTermsSnapshot: null, testingRequests: testing.map((t) => ({ ...t })),
+    seller: { profile: { city: 'Lahore', addressGps: '31.5,74.3' } }, buyer: { profile: { city: 'Karachi', addressGps: '24.8,67.0' } } });
 
   beforeEach(async () => {
     const prisma: any = { order: { findUnique: jest.fn().mockImplementation(async () => order()) } };
@@ -28,6 +29,14 @@ describe('OrdersService.findOne — laboratory price privacy', () => {
     const json = JSON.stringify(r.testingRequests);
     expect(json).not.toMatch(/fee|12345|paymentStatus|reportData|Owner Name/);
     expect(r.testingRequests[0]).toMatchObject({ requestNumber: 'TST-1', agency: { name: 'Lab One' } });
+  });
+
+  it('the map location of an address is not shared with the other party', async () => {
+    for (const who of ['seller-1', 'buyer-1']) {
+      const r: any = await service.findOne('o1', who);
+      expect(JSON.stringify(r)).not.toContain('addressGps');
+      expect(r.seller.profile.city).toBe('Lahore');
+    }
   });
 
   it('buyer still sees the full request including the fee', async () => {

@@ -53,12 +53,43 @@ describe('TransportInvoiceService', () => {
     expect(notify).toHaveBeenCalledWith(expect.objectContaining({ userId: B, type: 'PAYMENT_DUE' }));
   });
 
-  it('only the shipment\'s transporter can issue, and only after delivery', async () => {
+  it('only the shipment\'s transporter can issue, and only once it is booked', async () => {
     const { inv, req, db } = setup();
     await expect(inv.issue('stranger', req.id)).rejects.toThrow(ForbiddenException);
     await expect(inv.issue(B, req.id)).rejects.toThrow(ForbiddenException);
-    db.transportRequest.rows[0].status = 'IN_TRANSIT';
-    await expect(inv.issue(P, req.id)).rejects.toThrow(/after delivery/);
+    for (const status of ['REQUESTED', 'QUOTED', 'CANCELLED']) {
+      db.transportRequest.rows[0].status = status;
+      await expect(inv.issue(P, req.id)).rejects.toThrow(/booked shipment/);
+    }
+  });
+
+  it.each(['BOOKED', 'PICKED_UP', 'IN_TRANSIT'])('can be issued and paid in advance while %s', async (status) => {
+    const { inv, req } = setup();
+    Object.assign(req, { status, deliveredAt: null, paymentTermsSnapshot: { type: 'FULL_ADVANCE' } });
+    const i: any = await inv.issue(P, req.id);
+    expect(new Date(i.dueDate)).toEqual(new Date('2026-10-01')); // due when the order was confirmed
+    expect(await inv.submitPayment(i.id, B, { reference: 'BANK-1' } as any)).toMatchObject({ status: 'PAYMENT_SUBMITTED' });
+  });
+
+  it('an invoice issued before delivery gets its due date once the terms can be counted', async () => {
+    const { inv, req } = setup();
+    Object.assign(req, { status: 'BOOKED', deliveredAt: null, paymentTermsSnapshot: { type: 'COD' } });
+    const i: any = await inv.issue(P, req.id);
+    expect(i.dueDate).toBeNull();
+    Object.assign(req, { status: 'DELIVERED', deliveredAt: new Date('2026-10-09') });
+    expect(new Date((await inv.get(i.id, B, 'USER') as any).dueDate)).toEqual(new Date('2026-10-09'));
+  });
+
+  it('cancelling a booked shipment voids an unpaid invoice but keeps a reported payment', async () => {
+    const a = setup(); a.req.status = 'BOOKED';
+    const open: any = await a.inv.issue(P, a.req.id);
+    await a.life.cancel(a.req.id, B);
+    expect((await a.inv.get(open.id, B, 'USER') as any).status).toBe('VOID');
+    const b = setup(); b.req.status = 'BOOKED';
+    const paid: any = await b.inv.issue(P, b.req.id);
+    await b.inv.submitPayment(paid.id, B, { reference: 'BANK-1' } as any);
+    await b.life.cancel(b.req.id, B);
+    expect((await b.inv.get(paid.id, B, 'USER') as any).status).toBe('PAYMENT_SUBMITTED');
   });
 
   it('one live invoice per shipment; void then replace gives a new number and version 2', async () => {

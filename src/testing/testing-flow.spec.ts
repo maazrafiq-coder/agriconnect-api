@@ -83,7 +83,7 @@ describe('Milestone 3 — seller-confirmed testing requests', () => {
       ['a transporter with self pick-up', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'SELF', sampleTransporterId: 'truck1' }],
       ['a transporter when the laboratory arranges it', { sampleArrangedBy: 'LAB', sampleMethod: 'TRANSPORT', sampleTransporterId: 'truck1' }],
       ['a transporter with no arrangement', { sampleTransporterId: 'truck1' }],
-      ['half an arrangement', { sampleArrangedBy: 'LAB' }],
+      ['half an arrangement', { sampleArrangedBy: 'REQUESTER' }],
       ['the other half', { sampleMethod: 'SELF' }],
       ['a delisted transporter', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleTransporterId: 'truck2' }],
       ['an unknown transporter', { sampleArrangedBy: 'REQUESTER', sampleMethod: 'TRANSPORT', sampleTransporterId: 'nobody' }],

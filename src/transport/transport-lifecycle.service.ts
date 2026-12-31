@@ -406,6 +406,8 @@ const charges: Charge[] = rawCharges.map((item: unknown) => {
         where: { requestId, status: 'CURRENT' }, data: { status: 'WITHDRAWN', respondedAt: new Date(), respondedById: requesterId },
       });
       await tx.transportRequest.update({ where: { id: requestId }, data: { status: 'CANCELLED' } });
+      // An unpaid invoice falls away with the shipment. A reported or confirmed payment stays on record.
+      await tx.transportInvoice.updateMany({ where: { requestId, status: 'ISSUED' }, data: { status: 'VOID', voidedAt: new Date(), voidedById: requesterId, voidReason: 'The shipment was cancelled' } });
       return r;
     });
     await this.notifyParty(req.providerId, 'PROVIDER', requestId, 'Transport request cancelled',
@@ -497,7 +499,7 @@ const charges: Charge[] = rawCharges.map((item: unknown) => {
     });
     if (res.count === 0) throw new BadRequestException('This shipment was just updated - refresh and try again');
     await this.notifyParty(req.providerId, 'PROVIDER', requestId, 'Delivery acknowledged',
-      `${req.pickupCity} → ${req.deliveryCity} (${refLabel(req)}): the requester confirmed receipt. You can now invoice this shipment.`);
+      `${req.pickupCity} → ${req.deliveryCity} (${refLabel(req)}): the requester confirmed receipt. If you have not invoiced this shipment yet, you can do it now.`);
     await recordAudit(this.prisma, requesterId, 'transport_delivery_acknowledged', 'transport', requestId, { note: note?.trim() });
     return this.getOne(requestId, requesterId, 'USER');
   }

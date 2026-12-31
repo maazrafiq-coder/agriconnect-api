@@ -36,7 +36,9 @@ describe('TestingService — status lifecycle', () => {
         update: jest.fn().mockImplementation(({ where, data }) =>
           Promise.resolve({ ...baseRequest, ...data })),
       },
+      labInvoice: { updateMany: jest.fn().mockResolvedValue({ count: 0 }) },
     };
+    prisma.$transaction = (fn: any) => fn(prisma);
 
     const moduleRef = await Test.createTestingModule({
       providers: [TestingService, { provide: PrismaService, useValue: prisma }, { provide: StorageService, useValue: { getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/r.pdf'), putObject: jest.fn(), deleteObject: jest.fn() } }, { provide: NotificationsService, useValue: { notify: jest.fn().mockResolvedValue(undefined), notifyMany: jest.fn().mockResolvedValue(undefined) } }],

@@ -715,6 +715,8 @@ export class OrdersService {
     });
     if (!order) throw new NotFoundException('Order not found');
     if (order.sellerId !== userId && order.buyerId !== userId) throw new ForbiddenException('Access denied');
+    // The map location of an address is private to its owner.
+    for (const p of [order.seller, order.buyer]) delete (p as any)?.profile?.addressGps;
     const terms = (order as any).paymentTermsSnapshot as PaymentTerms | null;
     // Milestone 3: the seller must never see laboratory pricing. Testing requests on a shared
     // order are reduced to an allow-list for the seller (buyer and admin keep the full row).

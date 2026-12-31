@@ -142,6 +142,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/testing/lab/requests/:id/quote-draft` | Testing | Staff: TESTING_AGENCY |
 | POST | `/testing/lab/requests/:id/quote` | Testing | APPROVED account |
 | POST | `/testing/lab/requests/:id/decline` | Testing | APPROVED account |
+| POST | `/testing/lab/requests/:id/sample-method` | Testing | APPROVED account |
 | POST | `/testing/requests/:id/quote/approve` | Testing | APPROVED account |
 | POST | `/testing/requests/:id/quote/reject` | Testing | APPROVED account |
 | POST | `/testing/lab/requests/:id/results` | Testing | APPROVED account |
@@ -202,6 +203,8 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/warehouse/invoices/operator` | Warehouse | Any logged-in session (read) |
 | GET | `/warehouse/invoices/:id` | Warehouse | Any logged-in session (read) |
 | PATCH | `/warehouse/invoices/:id/confirm-payment` | Warehouse | APPROVED account |
+| POST | `/warehouse/invoices/:id/submit-payment` | Warehouse | APPROVED account |
+| POST | `/warehouse/invoices/:id/reject-payment` | Warehouse | APPROVED account |
 | GET | `/warehouse/grn/:id` | Warehouse | Any logged-in session (read) |
 | POST | `/warehouse/bookings/:bookingId/gate-out-request` | Warehouse | APPROVED account |
 | GET | `/warehouse/gate-out/my` | Warehouse | Any logged-in session (read) |
@@ -249,7 +252,18 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/transport-invoices/:id/reject-payment` | TransportInvoices | APPROVED account |
 | POST | `/transport-invoices/:id/void` | TransportInvoices | APPROVED account |
 | POST | `/transport-invoices/:id/replace` | TransportInvoices | APPROVED account |
-
+| GET | `/lab-invoices/request/:requestId` | LabInvoices | Any logged-in session (read) |
+| POST | `/lab-invoices/request/:requestId` | LabInvoices | APPROVED account |
+| GET | `/lab-invoices/:id` | LabInvoices | Any logged-in session (read) |
+| POST | `/lab-invoices/:id/submit-payment` | LabInvoices | APPROVED account |
+| POST | `/lab-invoices/:id/confirm-payment` | LabInvoices | APPROVED account |
+| POST | `/lab-invoices/:id/reject-payment` | LabInvoices | APPROVED account |
+| POST | `/lab-invoices/:id/void` | LabInvoices | APPROVED account |
+| POST | `/lab-invoices/:id/replace` | LabInvoices | APPROVED account |
+| GET | `/payment-proofs/:kind/:invoiceId/` | PaymentProofs | Any logged-in session (read) |
+| POST | `/payment-proofs/:kind/:invoiceId/` | PaymentProofs | APPROVED account |
+| GET | `/payment-proofs/:kind/:invoiceId/:proofId/url` | PaymentProofs | Any logged-in session (read) |
+| DELETE | `/payment-proofs/:kind/:invoiceId/:proofId` | PaymentProofs | APPROVED account |
 
 ## Milestone 6A – Quality catalogue and lab test services
 | Route | Access |
@@ -269,6 +283,9 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | `GET /testing/lab/requests/:id/quote-draft`, `POST …/quote`, `POST …/decline` | TESTING_AGENCY, only requests assigned to the caller and already forwarded by the seller (writes need an APPROVED account). Draft pre-fills the lab's own indicative prices. |
 | Sample arrangement (`sampleArrangedBy`, `sampleMethod`, `sampleTransporterId`) | Set by the requester when creating a request; shown to the requester, seller and assigned lab. A transporter may only be named when the requester arranges a transport service. It is a preference: nothing is booked and the transporter is not told. |
 | Sample transport (`testingRequestId` on a transport request) | Created only by the party who arranges the sample (requester or assigned lab), only when a transport service was chosen and the quotation is approved. One active request per test. The requester and lab see its reference, transporter and progress; the seller sees the transporter and progress; the transporter sees the test number, product and laboratory. Prices, quotes, driver details and disputes stay with the two parties of the transport request. |
+| `POST /testing/lab/requests/:id/sample-method` | TESTING_AGENCY, own request, only when the laboratory arranges the sample, before collection and while no transport is booked for it. |
+| `/lab-invoices/**` | Requester and issuing laboratory only (staff may read). Issue / confirm / reject / void / replace: the laboratory. Submit payment: the requester. **Never the seller** (404). |
+| `/payment-proofs/:kind/:invoiceId/**` | Payer attaches (and removes before submitting); payee sees receipts once the payment is submitted; staff may read. Anyone else gets 404. |
 | `POST /testing/requests/:id/quote/approve`, `…/quote/reject` | Requesting buyer only (APPROVED account). Approve sets `fee` to the quoted total and moves the request to ASSIGNED. |
 | `GET /testing/requests/:id/quotes` | Requester, quoting lab, admin/moderator. **Never the seller** (404). |
 | `POST /testing/requests` (direct, from the Testing page) | Any APPROVED user. Milestone 5: no formula fee (lab quotes), and a listing owned by someone else is refused (use the product-page flow so the seller confirms). |

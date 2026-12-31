@@ -17,7 +17,7 @@ function fake() {
     update: async ({ where, data }: any) => { const r = t[name].find((x: any) => x.id === where.id); Object.assign(r, data); return { ...r }; },
     updateMany: async ({ where, data }: any) => { const rs = t[name].filter((x: any) => m(x, where)); rs.forEach((r: any) => Object.assign(r, data)); return { count: rs.length }; },
   });
-  const prisma: any = { $transaction: async (fn: any) => fn(prisma), testingReport: coll('testingReport'), testingRequest: coll('testingRequest'), testingStatusEvent: coll('testingStatusEvent'), auditLog: coll('auditLog'), testingAgencyProfile: coll('testingAgencyProfile'), user: coll('user') };
+  const prisma: any = { $transaction: async (fn: any) => fn(prisma), labInvoice: { updateMany: async () => ({ count: 0 }) }, testingReport: coll('testingReport'), testingRequest: coll('testingRequest'), testingStatusEvent: coll('testingStatusEvent'), auditLog: coll('auditLog'), testingAgencyProfile: coll('testingAgencyProfile'), user: coll('user') };
   return { prisma, t };
 }
 const METRICS = [{ id: 'm1', name: 'Moisture', unit: '%', valueType: 'QUANTITATIVE' }, { id: 'm2', name: 'Colour', unit: null, valueType: 'QUALITATIVE' }];

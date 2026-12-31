@@ -11,10 +11,16 @@ import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { resultsComplete } from './testing-results.service';
 import { assertWebLink, reportSnapshot } from './testing-report.service';
 import { hideDraftReport } from './testing-status.util';
+import { GPS_OR_EMPTY } from '../common/utils/gps.util';
 import { SAMPLE_TRANSPORTER, SampleArrangementDto, needsPickupAddress, resolveSampleArrangement } from './sample-arrangement.util';
 import { withParties } from './testing-parties.util';
 import { assertSampleTransport, notifySampleParties, SAMPLE_TRANSPORT, withSampleTransport } from './sample-transport.util';
 
+// For the requester and the laboratory only, like the quotations (no storage key).
+const LAB_INVOICES = {
+  orderBy: { issuedAt: 'desc' as const },
+  select: { id: true, invoiceNumber: true, requestId: true, status: true, version: true, lines: true, amount: true, dueDate: true, issuedAt: true, paymentReference: true, paymentNote: true, paymentRejectedNote: true, voidReason: true },
+};
 const SAMPLE_BOOKED = 'This sample already has a transport request. Cancel it before requesting another.';
 
 import { destination } from '../notifications/destinations';
@@ -56,6 +62,7 @@ export class RegisterAgencyDto {
   @IsOptional() @IsArray() @IsString({ each: true }) accreditations?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) coverageAreas?: string[];
   @IsOptional() @IsString() @MaxLength(300) sampleAddress?: string; // where samples are delivered; shown to requesters
+  @IsOptional() @Matches(GPS_OR_EMPTY, { message: 'Map location must be in "latitude,longitude" format' }) gpsCoordinates?: string;
 }
 
 export class UpdateAgencyDto {
@@ -68,6 +75,7 @@ export class UpdateAgencyDto {
   @IsOptional() @IsArray() @IsString({ each: true }) accreditations?: string[];
   @IsOptional() @IsArray() @IsString({ each: true }) coverageAreas?: string[];
   @IsOptional() @IsString() @MaxLength(300) sampleAddress?: string; // where samples are delivered; shown to requesters
+  @IsOptional() @Matches(GPS_OR_EMPTY, { message: 'Map location must be in "latitude,longitude" format' }) gpsCoordinates?: string;
 }
 
 // ─── TESTING REQUEST STATUS STATE MACHINE (Round 2, Milestone 7) ──────────────
@@ -191,7 +199,7 @@ export class TestingService {
       where: { userId, isActive: true, user: { isActive: true } },
       select: {
         id: true, userId: true, name: true, city: true, province: true, services: true, accreditations: true, coverageAreas: true,
-        basePrice: true, turnaroundHours: true, sampleAddress: true, isVerified: true, rating: true, reviewCount: true, createdAt: true,
+        basePrice: true, turnaroundHours: true, sampleAddress: true, gpsCoordinates: true, isVerified: true, rating: true, reviewCount: true, createdAt: true,
       },
     });
     if (!agency) throw new NotFoundException('Laboratory not found');
@@ -299,6 +307,7 @@ export class TestingService {
         include: {
           requester: { select: { profile: { select: { fullName: true, city: true } } } },
           quotes: { orderBy: { version: 'desc' } }, // the laboratory's own quotation history
+          invoices: LAB_INVOICES,
           reports: REPORT_HEADS,
           sampleTransporter: SAMPLE_TRANSPORTER,
           transportRequests: SAMPLE_TRANSPORT,
@@ -330,11 +339,12 @@ export class TestingService {
       where,
       include: {
         requester: { select: { profile: { select: { fullName: true, city: true } } } },
-        agency: { select: { name: true, city: true, sampleAddress: true, user: { select: { profile: { select: { fullName: true } } } } } },
+        agency: { select: { name: true, city: true, sampleAddress: true, gpsCoordinates: true, user: { select: { profile: { select: { fullName: true } } } } } },
         sampleTransporter: SAMPLE_TRANSPORTER,
         transportRequests: SAMPLE_TRANSPORT,
         // Milestone 4A: quotations go to the buyer and the quoting laboratory only (this list is never the seller's).
         quotes: { orderBy: { version: 'desc' } },
+        invoices: LAB_INVOICES,
         reports: REPORT_HEADS,
       },
       orderBy: { createdAt: 'desc' },
@@ -477,7 +487,13 @@ export class TestingService {
       );
     }
 
-    const updated = await this.prisma.testingRequest.update({ where: { id: requestId }, data: { status } });
+    // A cancelled test must not leave an unpaid invoice open. A reported or confirmed payment stays on record.
+    const updated = await this.prisma.$transaction(async (tx: any) => {
+      if (status === TestingStatus.CANCELLED) {
+        await tx.labInvoice.updateMany({ where: { requestId, status: 'ISSUED' }, data: { status: 'VOID', voidedAt: new Date(), voidedById: userId, voidReason: 'The test was cancelled' } });
+      }
+      return tx.testingRequest.update({ where: { id: requestId }, data: { status } });
+    });
     // Milestone 3: append-only trail (best effort: a history hiccup must not undo the transition)
     try {
       await this.prisma.testingStatusEvent.create({ data: { requestId, fromStatus: request.status, toStatus: status, actorId: userId, actorRole: party === 'agency' ? 'LAB' : 'BUYER', actorName: party === 'agency' ? await this.labName(userId) : null, comment: note?.trim() || null } });

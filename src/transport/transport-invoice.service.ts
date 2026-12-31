@@ -1,8 +1,8 @@
 // ─── TRANSPORT INVOICE SERVICE (Phase 3) ──────────────────────────────────────
-// The provider invoices the requester for a delivered shipment.
+// The provider invoices the requester for a booked shipment.
 //  * The amount is the AGREED price of the accepted round - never client supplied.
 //  * No platform fee on transport (none is defined), so nothing is redacted per viewer.
-//  * Issuable once the shipment is DELIVERED / COMPLETED (or DISPUTED after delivery).
+//  * Issuable as soon as the shipment is BOOKED: the agreed terms may ask for payment in advance.
 //  * At most one non-VOID invoice per shipment (row lock here + partial unique index).
 //  * ISSUED -> PAYMENT_SUBMITTED (requester) -> PAYMENT_CONFIRMED (provider) | VOID;
 //    the provider may send a submitted payment back to ISSUED ("not received").
@@ -17,7 +17,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { destination } from '../notifications/destinations';
 import { recordAudit } from '../common/utils/audit.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
-import { renderPdfDocument } from '../common/pdf/pdf.util';
+import { pdfDate, renderPdfDocument } from '../common/pdf/pdf.util';
 import { money } from './transport.shared';
 import { computeSchedule, finalDueDate, describeTerms, contextFromOrder } from '../offers/terms/payment-terms';
 
@@ -29,7 +29,7 @@ export class InvoiceReasonDto {
   @IsString() @MinLength(5) @MaxLength(500) reason: string;
 }
 
-const ISSUABLE = ['DELIVERED', 'COMPLETED', 'DISPUTED'];
+const ISSUABLE = ['BOOKED', 'PICKED_UP', 'IN_TRANSIT', 'DELIVERED', 'COMPLETED', 'DISPUTED'];
 const VOIDABLE = ['ISSUED', 'PAYMENT_SUBMITTED'];
 
 @Injectable()
@@ -52,7 +52,7 @@ export class TransportInvoiceService {
       const req = await tx.transportRequest.findUnique({ where: { id: requestId } });
       if (!req) throw new NotFoundException('Shipment not found');
       if (req.providerId !== providerId) throw new ForbiddenException('Only the transporter of this shipment can invoice it');
-      if (!ISSUABLE.includes(req.status)) throw new BadRequestException(`An invoice can only be issued after delivery (this shipment is ${req.status.toLowerCase().replace(/_/g, ' ')}).`);
+      if (!ISSUABLE.includes(req.status)) throw new BadRequestException(`An invoice can only be issued for a booked shipment (this one is ${req.status.toLowerCase().replace(/_/g, ' ')}).`);
       if (req.agreedPrice == null) throw new BadRequestException('This shipment has no agreed price to invoice.');
 
       const live = await tx.transportInvoice.findFirst({ where: { requestId, status: { not: 'VOID' } }, select: { id: true, invoiceNumber: true } });
@@ -205,6 +205,7 @@ export class TransportInvoiceService {
       documentTitle: 'TRANSPORT INVOICE',
       documentNumber: inv.invoiceNumber,
       issuedAt: inv.issuedAt,
+      dueText: inv.dueDate ? pdfDate(inv.dueDate) : 'Per payment terms',
       fromLines: [inv.provider?.transportProfile?.companyName || pp?.businessName || pp?.fullName || 'Transporter', pp?.address || '', pp?.city || ''].filter(Boolean),
       toLines: [rp?.businessName || rp?.fullName || 'Requester', rp?.address || '', rp?.city || ''].filter(Boolean),
       meta: [
@@ -212,11 +213,10 @@ export class TransportInvoiceService {
         ['Request ref', r.requestNumber],
         ['Payment terms', describeTerms((inv.paymentTermsSnapshot ?? r.paymentTermsSnapshot) as any)],
         ['Route', `${r.pickupCity} → ${r.deliveryCity}`],
-        ['Due date', inv.dueDate ? inv.dueDate.toLocaleDateString('en-GB') : 'Per payment terms'],
         ...(inv.version > 1 ? [['Version', `${inv.version} (replaces an earlier invoice)`] as [string, string]] : []),
       ],
       lineItems: [{ label: inv.description, amount: Number(inv.amount) }],
-      totalLabel: 'TOTAL AMOUNT DUE',
+      totalLabel: 'Total due',
       totalAmount: Number(inv.amount),
       footerNote: 'Pay the transporter directly and submit your payment reference on AgriConnect. The transporter confirms receipt. This is not a receipt of payment.',
     });
@@ -231,6 +231,10 @@ export class TransportInvoiceService {
     const { s3Key, request, provider, requester, ...rest } = inv;
     return {
       ...rest, amount: Number(inv.amount),
+      // An invoice issued before delivery gets its due date once the event the terms count from has happened.
+      dueDate: inv.dueDate ?? (request && finalDueDate(computeSchedule(inv.paymentTermsSnapshot, Number(inv.amount), {
+        confirmedAt: request.orderConfirmedAt, deliveredAt: request.deliveredAt, acknowledgedAt: request.acknowledgedAt, invoiceDate: inv.issuedAt,
+      }))) ?? null,
       requestRef: request?.requestNumber, route: request ? `${request.pickupCity} → ${request.deliveryCity}` : undefined,
       shipmentStatus: request?.status,
       providerName: provider?.transportProfile?.companyName || provider?.profile?.businessName || provider?.profile?.fullName,
@@ -240,7 +244,7 @@ export class TransportInvoiceService {
 
   private includeView() {
     return {
-      request: { select: { requestNumber: true, pickupCity: true, deliveryCity: true, status: true } },
+      request: { select: { requestNumber: true, pickupCity: true, deliveryCity: true, status: true, orderConfirmedAt: true, deliveredAt: true, acknowledgedAt: true } },
       provider: { select: { profile: { select: { fullName: true, businessName: true } }, transportProfile: { select: { companyName: true } } } },
       requester: { select: { profile: { select: { fullName: true, businessName: true } } } },
     };
