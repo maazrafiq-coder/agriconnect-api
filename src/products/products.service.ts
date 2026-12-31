@@ -652,7 +652,7 @@ export class ProductsService {
   // ─── SELLER LISTINGS ─────────────────────────────────────────────────────
   async getSellerProducts(sellerId: string) {
     const products = await this.prisma.product.findMany({
-      where: { sellerId },
+      where: { sellerId, auctionId: null }, // goods sold by auction are shown with the auction, not as a listing
       include: {
         riceDetails: true,
         // Show the display picture specifically — not just "whatever image

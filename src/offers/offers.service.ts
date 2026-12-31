@@ -12,6 +12,7 @@ import { hideDraftReport, sellerSafeStatus } from '../testing/testing-status.uti
 import { PrismaService } from '../prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { assertNotPledged } from '../stock/stock.service';
+import { assertAuctionOrderMove, auctionAdjustment, voidAward } from '../auctions/auction-order.util';
 import { decideAcceptance, initialOrderStatus } from './order-acceptance.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { NotificationType, OfferStatus, OfferRoundStatus, OrderStatus, ProductStatus, TransactionType } from '@prisma/client';
@@ -129,6 +130,7 @@ export class OffersService {
   private static readonly OPEN_OFFER_STATES: OfferStatus[] = [OfferStatus.PENDING, OfferStatus.COUNTERED];
 
   private static readonly round2 = (n: number) => Math.round(n * 100) / 100;
+  static readonly toCents = OffersService.round2;
 
   // Expiry is enforced lazily: when an offer is acted on we check its
   // deadline, and list queries sweep stale rows. (No cron needed.)
@@ -640,19 +642,21 @@ export class OrdersService {
   private async recordSettlement(
     tx: any,
     order: { id: string; sellerId: string; platformFee: any; platformFeePct: any; netSellerAmount: any },
+    auctioned = false,
   ) {
     const already = await tx.transaction.findFirst({
       where: { referenceId: order.id, referenceType: 'order', type: TransactionType.ORDER_PAYMENT },
       select: { id: true },
     });
     if (already) return;
+    const reduction = auctioned ? await auctionAdjustment(tx, order.id) : 0; // agreed in a decided quality case
     await tx.transaction.createMany({
       data: [
         {
           userId: order.sellerId,
           type: TransactionType.ORDER_PAYMENT,
-          amount: Number(order.netSellerAmount),
-          description: `Net proceeds from completed order ${order.id}`,
+          amount: OffersService.toCents(Number(order.netSellerAmount) - reduction),
+          description: `Net proceeds from completed order ${order.id}${reduction ? ` after an agreed quality reduction of PKR ${reduction}` : ''}`,
           referenceId: order.id,
           referenceType: 'order',
         },
@@ -683,6 +687,7 @@ export class OrdersService {
         seller: { select: { profile: { select: { fullName: true, city: true } } } },
         buyer: { select: { profile: { select: { fullName: true, city: true } } } },
         payments: { select: { amount: true, status: true, method: true, paidAt: true } },
+        auctionAward: { select: { id: true, awardNumber: true, cases: { where: { status: 'RESOLVED', decision: 'ADJUST' }, select: { adjustmentAmount: true } } } }, // eAuction: the award, and any agreed price reduction
         // Read-only extras for the order list: delivery date and the real status history.
         transportRequest: { select: { id: true, requestNumber: true, status: true, requiredDate: true, estimatedArrival: true, deliveredAt: true } },
         // Milestone 4: the order's live warehouse booking (at most one), shown in the order details.
@@ -705,6 +710,7 @@ export class OrdersService {
       include: {
         offer: { include: { product: { include: { riceDetails: true, media: { take: 1 } } }, rounds: { orderBy: { roundNo: 'asc' } } } },
         sellerInvoices: { orderBy: { issuedAt: 'desc' }, select: { id: true, invoiceNumber: true, status: true, version: true, orderAmount: true, dueDate: true } },
+        auctionAward: { select: { id: true, awardNumber: true, cases: { where: { status: 'RESOLVED', decision: 'ADJUST' }, select: { adjustmentAmount: true } } } }, // eAuction: the award, and any agreed price reduction
         seller: { select: { profile: { select: PARTY_PROFILE_SELECT }, kycStatus: true } },
         buyer: { select: { profile: { select: PARTY_PROFILE_SELECT }, kycStatus: true } },
         payments: true,
@@ -824,9 +830,10 @@ export class OrdersService {
   async updateStatus(orderId: string, userId: string, status: OrderStatus, note?: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { offer: { select: { productId: true, quantity: true } } },
+      include: { offer: { select: { productId: true, quantity: true, product: { select: { auctionId: true } } } } },
     });
     if (!order) throw new NotFoundException('Order not found');
+    const auctioned = !!order.offer?.product?.auctionId;
 
     const party: OrderParty | null =
       order.sellerId === userId ? 'seller' : order.buyerId === userId ? 'buyer' : null;
@@ -864,6 +871,7 @@ export class OrdersService {
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      if (auctioned) await assertAuctionOrderMove(tx, orderId, status);
       // Guard on the status we validated against so two simultaneous
       // updates can't both apply.
       const res = await tx.order.updateMany({
@@ -874,7 +882,7 @@ export class OrdersService {
       await tx.orderStatusHistory.create({ data: { orderId, status, changedBy: userId, note } });
       if (status === OrderStatus.CANCELLED && order.offer) await this.restoreStock(tx, { productId: order.offer.productId, quantity: order.quantity ?? order.offer.quantity });
       if (status === OrderStatus.CANCELLED) await this.voidOpenInvoices(tx, orderId);
-      if (status === OrderStatus.COMPLETED) await this.recordSettlement(tx, order);
+      if (status === OrderStatus.COMPLETED) await this.recordSettlement(tx, order, auctioned);
       return tx.order.findUnique({ where: { id: orderId } });
     });
 
@@ -1011,9 +1019,10 @@ export class OrdersService {
   async adminResolveDispute(orderId: string, adminId: string, resolution: 'completed' | 'cancelled', note: string) {
     const order = await this.prisma.order.findUnique({
       where: { id: orderId },
-      include: { offer: { select: { productId: true, quantity: true } } },
+      include: { offer: { select: { productId: true, quantity: true, product: { select: { auctionId: true } } } } },
     });
     if (!order) throw new NotFoundException('Order not found');
+    const auctioned = !!order.offer?.product?.auctionId;
     if (order.status !== OrderStatus.DISPUTED) {
       throw new BadRequestException('Only disputed orders can be resolved through this endpoint');
     }
@@ -1021,6 +1030,11 @@ export class OrdersService {
     const newStatus = resolution === 'completed' ? OrderStatus.COMPLETED : OrderStatus.CANCELLED;
 
     const resolved = await this.prisma.$transaction(async (tx) => {
+      if (auctioned) {
+        await assertAuctionOrderMove(tx, orderId, 'COMPLETED'); // an open quality case is decided first, whatever the outcome
+        const award = newStatus === OrderStatus.CANCELLED ? await tx.auctionAward.findUnique({ where: { orderId }, select: { id: true } }) : null;
+        if (award) await voidAward(tx, award.id, { actorId: adminId, reason: note, faultParty: 'NONE', orderHandled: true });
+      }
       const updated = await tx.order.update({
         where: { id: orderId },
         data: {
@@ -1031,9 +1045,9 @@ export class OrdersService {
       await tx.orderStatusHistory.create({
         data: { orderId, status: newStatus, changedBy: adminId, note: `Dispute resolved by admin: ${note}` },
       });
-      if (newStatus === OrderStatus.CANCELLED && order.offer) await this.restoreStock(tx, { productId: order.offer.productId, quantity: order.quantity ?? order.offer.quantity });
+      if (newStatus === OrderStatus.CANCELLED && order.offer && !auctioned) await this.restoreStock(tx, { productId: order.offer.productId, quantity: order.quantity ?? order.offer.quantity });
       if (newStatus === OrderStatus.CANCELLED) await this.voidOpenInvoices(tx, orderId);
-      if (newStatus === OrderStatus.COMPLETED) await this.recordSettlement(tx, order);
+      if (newStatus === OrderStatus.COMPLETED) await this.recordSettlement(tx, order, auctioned);
       return updated;
     });
     await recordAudit(this.prisma, adminId, 'dispute_resolved', 'order', orderId, { resolution, note });

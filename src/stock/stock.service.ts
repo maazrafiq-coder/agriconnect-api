@@ -120,23 +120,52 @@ export class StockService {
 
   /** A seller may only link a listing to their own free stock, for no more than is free. Locks the receipt. */
   async assertListable(tx: Tx, p: { receiptId: string; sellerId: string; quantity: number; unit: string; category: string; productId?: string }) {
+    const index = await UnitIndex.load(tx as any);
+    const inTons = index.toTons(p.quantity, p.unit, p.category);
+    if (inTons == null) throw new BadRequestException(`"${p.unit}" cannot be converted to tons, so it cannot be checked against a warehouse receipt.`);
+    await this.assertUnpromised(tx, index, p, tons(inTons));
+  }
+
+  /** Reserves a seller's own goods for an auction. The same goods can then not be listed, pledged or released. */
+  async holdForAuction(tx: Tx, p: { receiptId: string; sellerId: string; tons: Prisma.Decimal; referenceType: string; referenceId: string }) {
+    await this.assertUnpromised(tx, await UnitIndex.load(tx as any), p, tons(p.tons));
+    return this.hold(tx, { receiptId: p.receiptId, kind: 'AUCTION', quantity: p.tons, referenceType: p.referenceType, referenceId: p.referenceId, actorId: p.sellerId });
+  }
+
+  /** Moves part or all of one hold to another reference on the same receipt, without the goods being free in between. */
+  async moveHold(tx: Tx, from: { type: string; id: string }, to: { type: string; id: string; kind: StockHoldKind }, quantity: Prisma.Decimal | number, actorId?: string | null) {
+    const wanted = tons(quantity);
+    const find = (r: { type: string; id: string }) => tx.stockHold.findFirst({ where: { referenceType: r.type, referenceId: r.id, status: 'ACTIVE' } });
+    const first = await find(from);
+    if (!first) throw new BadRequestException('These goods are no longer reserved. Refresh and try again.');
+    await this.lock(tx, first.receiptId);
+    const [source, target] = await Promise.all([find(from), find(to)]);
+    if (!source || wanted.lte(0) || wanted.gt(source.quantityTons)) throw new BadRequestException(`Only ${source?.quantityTons ?? 0} tons are reserved here.`);
+    const close = (id: string) => tx.stockHold.update({ where: { id }, data: { status: 'RELEASED', closedAt: new Date(), closedById: actorId ?? null } });
+    const open = (kind: StockHoldKind, r: { type: string; id: string }, q: Prisma.Decimal) => tx.stockHold.create({ data: { receiptId: source.receiptId, kind, quantityTons: q, referenceType: r.type, referenceId: r.id, createdById: actorId ?? undefined } });
+    await close(source.id);
+    if (target) await close(target.id);
+    const rest = source.quantityTons.sub(wanted);
+    if (rest.gt(0)) await open(source.kind, from, rest);
+    return open(to.kind, to, wanted.add(target?.quantityTons ?? 0));
+  }
+
+  private async assertUnpromised(tx: Tx, index: UnitIndex, p: { receiptId: string; sellerId: string; productId?: string }, inTons: Prisma.Decimal) {
     const receipt = await tx.warehouseReceipt.findUnique({ where: { id: p.receiptId }, select: { ownerId: true, status: true } });
     if (!receipt || receipt.ownerId !== p.sellerId) throw new BadRequestException('Choose one of your own warehouse receipts.');
     await assertNotPledged(tx, p.receiptId);
     const pos = await this.position(tx, p.receiptId);
     if (receipt.status !== 'ACTIVE') throw new BadRequestException('This receipt is no longer active, so its goods cannot be listed.');
-    const index = await UnitIndex.load(tx as any);
-    const inTons = index.toTons(p.quantity, p.unit, p.category);
-    if (inTons == null) throw new BadRequestException(`"${p.unit}" cannot be converted to tons, so it cannot be checked against a warehouse receipt.`);
     // Goods already on sale in another listing, or sold and waiting for pickup, cannot be offered again.
+    // Goods sold by auction are not counted here: they keep their own hold until they leave the warehouse.
     const [listings, orders] = await Promise.all([
       tx.product.findMany({ where: { receiptId: p.receiptId, status: { in: LIVE_LISTING as any }, ...(p.productId ? { id: { not: p.productId } } : {}) }, select: { quantity: true, unit: true, category: true } }),
-      tx.order.findMany({ where: { status: { in: AWAITING_PICKUP as any }, offer: { product: { receiptId: p.receiptId } } }, select: { quantity: true, offer: { select: { product: { select: { unit: true, category: true } } } } } }),
+      tx.order.findMany({ where: { status: { in: AWAITING_PICKUP as any }, offer: { product: { receiptId: p.receiptId, auctionId: null } } }, select: { quantity: true, offer: { select: { product: { select: { unit: true, category: true } } } } } }),
     ]);
     const promised = [...listings, ...orders.map((o) => ({ quantity: o.quantity ?? 0, ...o.offer.product }))]
       .reduce((s, x) => s.add(tons(index.toTons(x.quantity, x.unit, x.category) ?? 0)), new D(0));
     const free = D.max(pos.available.sub(promised), 0);
-    if (tons(inTons).gt(free)) {
+    if (inTons.gt(free)) {
       throw new BadRequestException(`Only ${free.toString()} tons are free on this receipt.${promised.gt(0) ? ` Another ${promised.toString()} tons are already listed or sold.` : ''}`);
     }
   }

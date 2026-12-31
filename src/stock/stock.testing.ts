@@ -11,5 +11,6 @@ export const stockStub = (over: { balance?: number; held?: number; legacyLien?: 
     lock: jest.fn().mockResolvedValue(pos), position: jest.fn().mockResolvedValue(pos),
     hold: jest.fn().mockResolvedValue({ id: 'hold-1' }), release: jest.fn().mockResolvedValue(true), consume: jest.fn().mockResolvedValue({ id: 'hold-1' }),
     recordReceived: jest.fn().mockResolvedValue({}), liveSales: jest.fn().mockResolvedValue({ listings: 0, orders: 0 }), assertListable: jest.fn().mockResolvedValue(undefined),
+    holdForAuction: jest.fn().mockResolvedValue({ id: 'hold-1' }), moveHold: jest.fn().mockResolvedValue({ id: 'hold-1' }),
   };
 };

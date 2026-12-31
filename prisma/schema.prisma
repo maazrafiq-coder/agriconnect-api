@@ -196,6 +196,8 @@ model CropMetric {
 
   crop   Crop          @relation(fields: [cropId], references: [id], onDelete: Cascade)
   metric QualityMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  auctionRequired Boolean @default(false) // M2: a lot certificate must include this measurement
+
 
   @@unique([cropId, metricId])
   @@map("crop_metrics")
@@ -424,6 +426,7 @@ enum NotificationType {
   WAREHOUSE_UPDATE
   KYC_UPDATE
   LOAN_UPDATE
+  AUCTION_UPDATE
   SYSTEM
 }
 
@@ -593,6 +596,9 @@ model User {
   notifications     Notification[]
   notificationPrefs NotificationPreference[]
   transactions      Transaction[]
+  auctionsCreated      Auction[]            @relation("AuctionCreator")
+  auctionParticipation AuctionParticipant[]
+
 
   @@index([role])
   @@index([kycStatus])
@@ -727,6 +733,8 @@ model Product {
   savedBy          SavedProduct[]
   receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
   ratings          Rating[]
+  auctionId        String?         // M2: created by this auction for its order; never on the marketplace
+
 
   @@index([sellerId])
   @@index([category])
@@ -939,6 +947,8 @@ model Order {
   ratings            Rating[]
   // NOTE: transactions are linked via plain referenceId string — no FK here
   // because Transaction.referenceId is polymorphic (orders, bookings, etc.)
+  auctionAward       AuctionAward?
+
 
   @@index([sellerId])
   @@index([buyerId])
@@ -1239,6 +1249,10 @@ model WarehouseReceipt {
   loanApplications LoanApplication[]
   loanPledges    LoanPledge[]
   listings       Product[]
+  certificates   LotCertificate[]
+  auctions       Auction[]
+  testingRequests TestingRequest[]
+
 
   @@index([ownerId])
   @@index([status])
@@ -1393,6 +1407,8 @@ model GateOutPass {
   booking       StorageBooking   @relation(fields: [bookingId], references: [id])
   warehouse     WarehouseProfile @relation(fields: [warehouseId], references: [id])
   depositor     User             @relation(fields: [depositorId], references: [id])
+  auctionAwardId String?       // M2: these goods leave for this auction award
+
 
   @@index([bookingId])
   @@index([warehouseId])
@@ -1428,6 +1444,8 @@ model TestingAgencyProfile {
   requests        TestingRequest[]
   // Milestone 6A: configured crop/metric services
   testServices    LabTestService[]
+  certificates    LotCertificate[]
+
 
   @@map("testing_agency_profiles")
 }
@@ -1500,6 +1518,11 @@ model TestingRequest {
   invoices           LabInvoice[]
   sampleTransporter  TransportProfile?    @relation("SampleTransporter", fields: [sampleTransporterId], references: [userId])
   transportRequests  TransportRequest[]
+  // M2: the warehouse lot to certify (the requester's own receipt)
+  receiptId          String?
+  receipt            WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  certificates       LotCertificate[]
+
 
   @@index([sellerId, status])
   @@unique([requesterId, clientRequestId])
@@ -2162,6 +2185,7 @@ model CmsRevision {
 enum StockHoldKind {
   LOAN_PLEDGE
   GATE_OUT
+  AUCTION
 }
 
 enum StockHoldStatus {
@@ -2749,4 +2773,385 @@ model ReminderLog {
   sentAt DateTime @default(now())
 
   @@map("reminder_logs")
+}
+
+// ─── M2: LOT CERTIFICATES AND eAUCTION ───────────────────────────────────────
+enum LotCertificateStatus {
+  VALID
+  SUSPENDED
+  REVOKED
+}
+
+enum AuctionType {
+  SELLER
+  PROCUREMENT
+}
+
+enum AuctionStatus {
+  DRAFT
+  SUBMITTED
+  REJECTED
+  SCHEDULED
+  LIVE
+  CLOSED // procurement: waiting for the buyer to choose
+  AWARDED
+  PARTIALLY_AWARDED
+  UNSUCCESSFUL
+  CANCELLED
+}
+
+enum AuctionAwardStatus {
+  CONFIRMED
+  VOIDED
+}
+
+enum AuctionDepositStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+  REFUND_DUE
+  REFUNDED
+  FORFEIT_DUE
+  FORFEITED
+  ADJUSTED
+}
+
+enum QualityCaseStatus {
+  INSPECTION
+  DISCREPANCY
+  VERIFICATION
+  UNDER_REVIEW
+  WITHIN_TOLERANCE
+  RESOLVED
+  CANCELLED
+}
+
+enum QualityCaseDecision {
+  ACCEPT
+  ADJUST
+  VOID
+}
+
+// A laboratory's certificate for ONE warehouse receipt, copied from one report version. Never edited; only its status changes.
+model LotCertificate {
+  id               String               @id @default(uuid())
+  certificateSeq   Int                  @unique @default(autoincrement())
+  certificateNumber String?             @unique
+  receiptId        String
+  requestId        String
+  reportVersion    Int
+  labId            String // TestingAgencyProfile.userId
+  labName          String
+  labAccreditations String[]            @default([])
+  cropId           String
+  variety          String
+  stageName        String?
+  certifiedTons    Decimal              @db.Decimal(14, 3)
+  results          Json // [{metricId,name,unit,valueType,value,remark}]
+  sampledAt        DateTime
+  issuedAt         DateTime             @default(now())
+  validUntil       DateTime
+  status           LotCertificateStatus @default(VALID)
+  statusReason     String?
+  statusChangedAt  DateTime?
+  statusChangedById String?
+
+  receipt  WarehouseReceipt     @relation(fields: [receiptId], references: [id])
+  request  TestingRequest       @relation(fields: [requestId], references: [id])
+  lab      TestingAgencyProfile @relation(fields: [labId], references: [userId])
+  auctions Auction[]
+  bids     AuctionBid[]
+
+  @@unique([requestId, reportVersion])
+  @@index([receiptId, status])
+  @@index([labId])
+  @@map("lot_certificates")
+}
+
+model Auction {
+  id               String        @id @default(uuid())
+  auctionSeq       Int           @unique @default(autoincrement())
+  auctionNumber    String?       @unique
+  clientRequestId  String?
+  type             AuctionType
+  status           AuctionStatus @default(DRAFT)
+  creatorId        String
+  title            String
+  cropId           String
+  category         String
+  variety          String?
+  stageName        String?
+  unit             String
+  quantity         Decimal       @db.Decimal(14, 3)
+  quantityTons     Decimal       @db.Decimal(14, 3)
+  locationCity     String
+  locationProvince String
+  receiptId        String? // seller auctions
+  certificateId    String? // seller auctions
+  deliveryTerms    String?
+  deliveryBy       DateTime
+  transportBy      String // BUYER | SELLER
+  paymentTerms     Json
+  conditions       String?
+  openingPrice     Decimal       @db.Decimal(14, 2) // per unit; procurement: the most the buyer will pay
+  reservePrice     Decimal?      @db.Decimal(14, 2) // seller auctions; hidden from bidders
+  limitPrice       Decimal?      @db.Decimal(14, 2) // seller: highest bid accepted; procurement: lowest offer accepted
+  increment        Decimal       @db.Decimal(14, 2)
+  allowPartial     Boolean       @default(false)
+  minBidQuantity   Decimal?      @db.Decimal(14, 3)
+  startsAt         DateTime
+  closesAt         DateTime
+  scheduledCloseAt DateTime // closing time before any extension
+  extensionWindowSec Int         @default(0) // 0 = never extended
+  extensionSec     Int           @default(0)
+  maxExtensions    Int? // null = no limit
+  extensionCount   Int           @default(0)
+  tolerances       Json // [{metricId,name,unit,valueType,direction,limit}]
+  requirements     Json? // procurement: [{metricId,name,unit,min,max}]
+  inspectionDays   Int
+  participantDeposit Decimal?    @db.Decimal(14, 2)
+  creatorDeposit   Decimal?      @db.Decimal(14, 2)
+  rules            Json? // the published rules, copied when the auction is approved
+  bidSeq           Int           @default(0)
+  version          Int           @default(0) // changes with every visible change; drives live updates
+  submittedAt      DateTime?
+  reviewedAt       DateTime?
+  reviewedById     String?
+  reviewNote       String?
+  startedAt        DateTime?
+  closedAt         DateTime?
+  decideBy         DateTime? // procurement: offers bind sellers until then
+  outcomeNote      String?
+  cancelReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  creator      User                 @relation("AuctionCreator", fields: [creatorId], references: [id])
+  receipt      WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  certificate  LotCertificate?      @relation(fields: [certificateId], references: [id])
+  participants AuctionParticipant[]
+  bids         AuctionBid[]
+  events       AuctionEvent[]
+  awards       AuctionAward[]
+  deposits     AuctionDeposit[]
+
+  @@unique([creatorId, clientRequestId])
+  @@index([status, startsAt])
+  @@index([status, closesAt])
+  @@index([creatorId, status])
+  @@index([receiptId])
+  @@index([certificateId])
+  @@map("auctions")
+}
+
+model AuctionParticipant {
+  id              String    @id @default(uuid())
+  auctionId       String
+  userId          String
+  number          Int // shown to others as "Bidder 3"
+  rulesAcceptedAt DateTime  @default(now())
+  blockedAt       DateTime?
+  blockedReason   String?
+  createdAt       DateTime  @default(now())
+
+  auction Auction        @relation(fields: [auctionId], references: [id])
+  user    User           @relation(fields: [userId], references: [id])
+  bids    AuctionBid[]
+  awards  AuctionAward[]
+
+  @@unique([auctionId, userId])
+  @@unique([auctionId, number])
+  @@index([userId])
+  @@map("auction_participants")
+}
+
+// Permanent. A bid is replaced by a later, better bid from the same participant; it is never edited or removed.
+model AuctionBid {
+  id              String    @id @default(uuid())
+  auctionId       String
+  participantId   String
+  seq             Int
+  price           Decimal   @db.Decimal(14, 2) // per unit
+  quantity        Decimal   @db.Decimal(14, 3)
+  quantityTons    Decimal   @db.Decimal(14, 3)
+  acceptsPartial  Boolean   @default(false)
+  receiptId       String? // procurement: the seller's own lot
+  certificateId   String?
+  note            String?
+  clientRequestId String?
+  createdAt       DateTime  @default(now())
+  voidedAt        DateTime?
+  voidedById      String?
+  voidReason      String?
+
+  auction     Auction            @relation(fields: [auctionId], references: [id])
+  participant AuctionParticipant @relation(fields: [participantId], references: [id])
+  certificate LotCertificate?    @relation(fields: [certificateId], references: [id])
+  awards      AuctionAward[]
+
+  @@unique([auctionId, seq])
+  @@unique([participantId, clientRequestId])
+  @@index([participantId, seq])
+  @@map("auction_bids")
+}
+
+model AuctionEvent {
+  id        String   @id @default(uuid())
+  auctionId String
+  type      String
+  actorId   String?
+  isPublic  Boolean  @default(false)
+  note      String?
+  data      Json?
+  createdAt DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id])
+
+  @@index([auctionId, createdAt])
+  @@map("auction_events")
+}
+
+model AuctionAward {
+  id            String             @id @default(uuid())
+  awardSeq      Int                @unique @default(autoincrement())
+  awardNumber   String?            @unique
+  auctionId     String
+  participantId String
+  bidId         String
+  sellerId      String
+  buyerId       String
+  receiptId     String
+  certificateId String
+  orderId       String?            @unique
+  quantity      Decimal            @db.Decimal(14, 3)
+  quantityTons  Decimal            @db.Decimal(14, 3)
+  price         Decimal            @db.Decimal(14, 2)
+  amount        Decimal            @db.Decimal(16, 2)
+  reason        String? // procurement: why this offer was chosen
+  status        AuctionAwardStatus @default(CONFIRMED)
+  problemById   String?
+  problemNote   String?
+  problemAt     DateTime?
+  voidedAt      DateTime?
+  voidedById    String?
+  voidReason    String?
+  faultParty    String? // BUYER | SELLER | NONE
+  createdAt     DateTime           @default(now())
+
+  auction     Auction            @relation(fields: [auctionId], references: [id])
+  participant AuctionParticipant @relation(fields: [participantId], references: [id])
+  bid         AuctionBid         @relation(fields: [bidId], references: [id])
+  order       Order?             @relation(fields: [orderId], references: [id])
+  cases       QualityCase[]
+
+  @@unique([auctionId, participantId])
+  @@index([sellerId])
+  @@index([buyerId])
+  @@map("auction_awards")
+}
+
+// Money goes to the deposit bank, never to AgriConnect. These rows only record what that bank confirmed.
+model AuctionDeposit {
+  id             String               @id @default(uuid())
+  depositSeq     Int                  @unique @default(autoincrement())
+  depositNumber  String?              @unique
+  auctionId      String
+  userId         String
+  role           String // PARTICIPANT | CREATOR
+  institutionId  String
+  amount         Decimal              @db.Decimal(14, 2)
+  paidOn         DateTime
+  reference      String
+  proofKey       String
+  proofName      String
+  status         AuctionDepositStatus @default(REPORTED)
+  statusNote     String?
+  verifiedAt     DateTime?
+  verifiedById   String?
+  outcomeAt      DateTime?
+  outcomeById    String?
+  outcomeReference String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  auction Auction @relation(fields: [auctionId], references: [id])
+
+  @@index([auctionId, userId])
+  @@index([institutionId, status])
+  @@map("auction_deposits")
+}
+
+model QualityCase {
+  id                    String               @id @default(uuid())
+  caseSeq               Int                  @unique @default(autoincrement())
+  caseNumber            String?              @unique
+  awardId               String
+  openedById            String
+  status                QualityCaseStatus    @default(INSPECTION)
+  note                  String?
+  inspectionRequestId   String               @unique
+  comparison            Json?
+  beyondTolerance       Boolean?
+  verificationRequestId String?              @unique
+  verificationComparison Json?
+  verificationBeyond    Boolean?
+  respondBy             DateTime?
+  sellerResponse        String?
+  sellerRespondedAt     DateTime?
+  decision              QualityCaseDecision?
+  decisionNote          String?
+  adjustmentAmount      Decimal?             @db.Decimal(14, 2)
+  buyerAgreedAt         DateTime?
+  sellerAgreedAt        DateTime?
+  decidedAt             DateTime?
+  decidedById           String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  award    AuctionAward          @relation(fields: [awardId], references: [id])
+  evidence QualityCaseEvidence[]
+  events   QualityCaseEvent[]
+
+  @@index([awardId, status])
+  @@index([status])
+  @@map("quality_cases")
+}
+
+model QualityCaseEvidence {
+  id           String   @id @default(uuid())
+  caseId       String
+  uploadedById String
+  label        String
+  s3Key        String
+  fileName     String
+  createdAt    DateTime @default(now())
+
+  case QualityCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId])
+  @@map("quality_case_evidence")
+}
+
+model QualityCaseEvent {
+  id        String   @id @default(uuid())
+  caseId    String
+  type      String
+  actorId   String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  case QualityCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId, createdAt])
+  @@map("quality_case_events")
+}
+
+// A person AgriConnect has barred from auctions (for example after a default). Their other access is unchanged.
+model AuctionSuspension {
+  userId      String   @id
+  reason      String
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@map("auction_suspensions")
 }

@@ -58,6 +58,11 @@ export const DEFAULT_METRICS: M[] = [
   ['pesticide-residue', 'Pesticide Residue', 'QUALITATIVE', null, ['Within limits', 'Exceeds limits']],
 ];
 
+// M2: what a lot certificate must include before the crop can be auctioned. A starting point; administrators can change it.
+// Keep in step with the same list in the M2 migration, which marks crops that were seeded earlier.
+const AUCTION_METRICS = ['moisture', 'foreign-matter', 'damaged-grains', 'broken-grains', 'broken-kernels', 'damaged-kernels', 'damaged-seeds', 'broken-split-seeds', 'trash-content', 'fibre-length'];
+export const isAuctionRequired = (crop: string, metric: string) => AUCTION_METRICS.includes(metric) || (crop === 'rice' && metric === 'grain-length');
+
 type C = { name: string; slug: string; group: string; category: string | null; stages: string[]; metrics: string[] };
 const GRAIN = ['moisture', 'foreign-matter', 'damaged-grains', 'broken-grains'];
 const OIL = ['moisture', 'oil-content', 'free-fatty-acid', 'foreign-matter', 'damaged-seeds', 'aflatoxin'];

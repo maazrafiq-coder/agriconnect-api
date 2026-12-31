@@ -6,7 +6,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { recordAudit } from '../common/utils/audit.util';
 import { CreateMetricDto, UpdateMetricDto, ReviewMetricDto, CreateCropDto, UpdateCropDto, CreateStageDto, UpdateStageDto, MergeMetricDto } from './quality.dto';
 import { slugify, clean, normaliseMetricShape, publicMetric } from './quality.util';
-import { DEFAULT_METRICS, DEFAULT_CROPS } from './quality-catalogue.data';
+import { DEFAULT_METRICS, DEFAULT_CROPS, isAuctionRequired } from './quality-catalogue.data';
 
 // Crop / stage / metric master data (Milestone 6A). Nothing here touches
 // TestingRequest rows: history keeps its own copy of what was requested.
@@ -262,9 +262,11 @@ export class QualityService {
     const ids = Array.from(new Set(metricIds));
     const found = await this.prisma.qualityMetric.findMany({ where: { id: { in: ids }, status: 'APPROVED' }, select: { id: true } });
     if (found.length !== ids.length) throw new BadRequestException('Only approved metrics can be assigned to a crop');
+    // M2: a measurement that auction certificates must include keeps that rule when the list is edited.
+    const required = new Set((await this.prisma.cropMetric.findMany({ where: { cropId, auctionRequired: true }, select: { metricId: true } }))?.map((r) => r.metricId));
     await this.prisma.$transaction([
       this.prisma.cropMetric.deleteMany({ where: { cropId } }),
-      this.prisma.cropMetric.createMany({ data: ids.map((metricId, i) => ({ cropId, metricId, sortOrder: i })) }),
+      this.prisma.cropMetric.createMany({ data: ids.map((metricId, i) => ({ cropId, metricId, sortOrder: i, auctionRequired: required.has(metricId) })) }),
     ]);
     await recordAudit(this.prisma, actorId, 'CROP_METRICS_SET', 'Crop', cropId, { crop: crop.name, count: ids.length });
     return { cropId, metricIds: ids };
@@ -296,7 +298,7 @@ export class QualityService {
       // Only seed links for a crop that has none yet, so an admin's curated list is respected.
       const existing = await this.prisma.cropMetric.count({ where: { cropId: crop.id } });
       if (existing === 0) {
-        const data = c.metrics.map((s, i) => ({ cropId: crop!.id, metricId: metricId.get(s)!, sortOrder: i })).filter((d) => d.metricId);
+        const data = c.metrics.map((s, i) => ({ cropId: crop!.id, metricId: metricId.get(s)!, sortOrder: i, auctionRequired: isAuctionRequired(c.slug, s) })).filter((d) => d.metricId);
         await this.prisma.cropMetric.createMany({ data, skipDuplicates: true });
         out.links += data.length;
       }

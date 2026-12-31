@@ -210,6 +210,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/warehouse/bookings/:bookingId/gate-out-request` | Warehouse | APPROVED account |
 | GET | `/warehouse/gate-out/my` | Warehouse | Any logged-in session (read) |
 | GET | `/warehouse/gate-out/operator` | Warehouse | Any logged-in session (read) |
+| GET | `/warehouse/gate-out/auction-awards` | Warehouse | APPROVED account |
 | GET | `/warehouse/gate-out/:id` | Warehouse | Any logged-in session (read) |
 | PATCH | `/warehouse/gate-out/:id/approve` | Warehouse | APPROVED account |
 | PATCH | `/warehouse/gate-out/:id/reject` | Warehouse | APPROVED account |
@@ -341,3 +342,60 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/loans-admin/disputes/:id/resolve` | LoansAdmin | APPROVED account |
 | GET | `/loans-admin/warehouses` | LoansAdmin | APPROVED account |
 | PUT | `/loans-admin/warehouses/:id/accreditation` | LoansAdmin | APPROVED account |
+| GET | `/auctions/admin/` | AuctionsAdmin | APPROVED account |
+| GET | `/auctions/admin/config` | AuctionsAdmin | APPROVED account |
+| PUT | `/auctions/admin/config` | AuctionsAdmin | APPROVED account |
+| PUT | `/auctions/admin/enabled` | AuctionsAdmin | APPROVED account |
+| PUT | `/auctions/admin/crops/:cropId/required-metrics` | AuctionsAdmin | APPROVED account |
+| GET | `/auctions/admin/cases` | AuctionsAdmin | APPROVED account |
+| POST | `/auctions/admin/cases/:id/decide` | AuctionsAdmin | APPROVED account |
+| GET | `/auctions/admin/suspensions` | AuctionsAdmin | APPROVED account |
+| PUT | `/auctions/admin/suspensions/:userId` | AuctionsAdmin | APPROVED account |
+| DELETE | `/auctions/admin/suspensions/:userId` | AuctionsAdmin | APPROVED account |
+| POST | `/auctions/admin/awards/:id/void` | AuctionsAdmin | APPROVED account |
+| GET | `/auctions/admin/:id` | AuctionsAdmin | APPROVED account |
+| POST | `/auctions/admin/:id/review` | AuctionsAdmin | APPROVED account |
+| POST | `/auctions/admin/:id/cancel` | AuctionsAdmin | APPROVED account |
+| POST | `/auctions/admin/:id/bids/:bidId/void` | AuctionsAdmin | APPROVED account |
+| GET | `/auctions/awards/:id` | AuctionAwards | APPROVED account |
+| GET | `/auctions/awards/:id/contract` | AuctionAwards | APPROVED account |
+| POST | `/auctions/awards/:id/problem` | AuctionAwards | APPROVED account |
+| GET | `/auctions/awards/:id/labs` | AuctionAwards | APPROVED account |
+| POST | `/auctions/awards/:id/inspection` | AuctionAwards | APPROVED account |
+| GET | `/auctions/cases/:id` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/lab` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/withdraw` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/respond` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/verification` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/adjustment` | QualityCases | APPROVED account |
+| POST | `/auctions/cases/:id/evidence` | QualityCases | APPROVED account |
+| GET | `/auctions/cases/:id/evidence/:evidenceId/url` | QualityCases | APPROVED account |
+| GET | `/auctions/deposits/bank` | AuctionDeposits | APPROVED account |
+| POST | `/auctions/deposits/:id/verify` | AuctionDeposits | APPROVED account |
+| POST | `/auctions/deposits/:id/outcome` | AuctionDeposits | APPROVED account |
+| GET | `/auctions/deposits/:id/proof` | AuctionDeposits | APPROVED account |
+| GET | `/lot-certificates/mine` | LotCertificates | APPROVED account |
+| GET | `/lot-certificates/labs/:cropId` | LotCertificates | APPROVED account |
+| POST | `/lot-certificates/tests` | LotCertificates | APPROVED account |
+| GET | `/lot-certificates/lab` | LotCertificates | APPROVED account |
+| POST | `/lot-certificates/` | LotCertificates | APPROVED account |
+| PATCH | `/lot-certificates/:id/status` | LotCertificates | APPROVED account |
+| GET | `/lot-certificates/:id/document` | LotCertificates | APPROVED account |
+| GET | `/auctions/` | Auctions | Public / token |
+| GET | `/auctions/dashboard` | Auctions | APPROVED account |
+| GET | `/auctions/form-options` | Auctions | APPROVED account |
+| POST | `/auctions/` | Auctions | APPROVED account |
+| GET | `/auctions/:id` | Auctions | Any logged-in session (read) |
+| GET | `/auctions/:id/bids` | Auctions | Any logged-in session (read) |
+| GET | `/auctions/:id/live` | Auctions | Public / token |
+| GET | `/auctions/:id/stream` | Auctions | Public / token |
+| PUT | `/auctions/:id` | Auctions | APPROVED account |
+| POST | `/auctions/:id/submit` | Auctions | APPROVED account |
+| POST | `/auctions/:id/cancel` | Auctions | APPROVED account |
+| POST | `/auctions/:id/join` | Auctions | APPROVED account |
+| POST | `/auctions/:id/bids` | Auctions | APPROVED account |
+| GET | `/auctions/:id/offers` | Auctions | APPROVED account |
+| POST | `/auctions/:id/award` | Auctions | APPROVED account |
+| POST | `/auctions/:id/decline-offers` | Auctions | APPROVED account |
+| GET | `/auctions/:id/deposit` | Auctions | APPROVED account |
+| POST | `/auctions/:id/deposit` | Auctions | APPROVED account |

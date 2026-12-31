@@ -7,7 +7,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { recordAudit } from '../common/utils/audit.util';
 import { SettingsService } from '../settings/settings.service';
 import { StockService, tons } from '../stock/stock.service';
-import { ReceiptStatus, LienStatus, TransactionType, BookingStatus, NotificationType } from '@prisma/client';
+import { ReceiptStatus, LienStatus, TransactionType, BookingStatus, NotificationType, Prisma } from '@prisma/client';
 import {
   IsString, IsNumber, IsOptional, IsBoolean, IsDateString, IsArray, IsObject, IsIn, Min, MinLength, MaxLength, Matches } from 'class-validator';
 import { GPS_OR_EMPTY } from '../common/utils/gps.util';
@@ -1084,7 +1084,7 @@ export class WarehouseService {
   // NEW_Changes item 10: the warehouse operator requests release of goods,
   // then either the depositor (goods owner) or an admin/moderator must
   // approve before the pass is actually issued.
-  async requestGateOut(operatorId: string, bookingId: string, quantityTons?: number, requestNote?: string) {
+  async requestGateOut(operatorId: string, bookingId: string, quantityTons?: number, requestNote?: string, auctionAwardId?: string) {
     const booking = await this.prisma.storageBooking.findUnique({ where: { id: bookingId }, include: { warehouse: true } });
     if (!booking) throw new NotFoundException('Booking not found');
     if (booking.warehouse.userId !== operatorId) throw new ForbiddenException('Not your warehouse');
@@ -1104,6 +1104,7 @@ export class WarehouseService {
       if (await tx.gateOutPass.findFirst({ where: { bookingId, status: 'PENDING' } })) {
         throw new BadRequestException('There is already a pending gate-out request for this booking');
       }
+      if (auctionAwardId) return this.gateOutForAward(tx, { operatorId, booking, receiptId: receipt.id, awardId: auctionAwardId, quantityTons, requestNote });
       const wanted = quantityTons == null ? pos.available : tons(this.positiveTons(quantityTons));
       if (wanted.lte(0)) {
         throw new BadRequestException(pos.held.gt(0) ? 'All of these goods are on hold (for example pledged to a bank), so nothing can be released.' : 'There is no stock left to release on this receipt.');
@@ -1122,6 +1123,30 @@ export class WarehouseService {
       data: destination('/warehouse', { tab: 'bookings', entityType: 'booking', entityId: bookingId }),
     });
     return created;
+  }
+
+  // Goods sold by auction are reserved for the winner, so they leave from that reservation instead of the free stock.
+  private async gateOutForAward(tx: Prisma.TransactionClient, p: { operatorId: string; booking: { id: string; warehouseId: string; depositorId: string }; receiptId: string; awardId: string; quantityTons?: number; requestNote?: string }) {
+    const award = await tx.auctionAward.findUnique({ where: { id: p.awardId } });
+    const hold = await tx.stockHold.findFirst({ where: { referenceType: 'auction_award', referenceId: p.awardId, status: 'ACTIVE' } });
+    if (!award || award.receiptId !== p.receiptId || award.status !== 'CONFIRMED' || !hold) throw new BadRequestException('No goods are reserved for this auction award.');
+    const wanted = p.quantityTons == null ? hold.quantityTons : tons(this.positiveTons(p.quantityTons));
+    const pass = await tx.gateOutPass.create({ data: { bookingId: p.booking.id, warehouseId: p.booking.warehouseId, depositorId: p.booking.depositorId, quantityTons: Number(wanted), requestedById: p.operatorId, requestNote: p.requestNote ?? `Auction award ${award.awardNumber}`, auctionAwardId: award.id } });
+    await this.stock.moveHold(tx, { type: 'auction_award', id: award.id }, { type: 'gate_out', id: pass.id, kind: 'GATE_OUT' }, wanted, p.operatorId);
+    return pass;
+  }
+
+  /** Auction awards whose goods still wait in one of this operator's warehouses. */
+  async getAuctionReleases(operatorId: string) {
+    const holds = await this.prisma.stockHold.findMany({ where: { referenceType: 'auction_award', status: 'ACTIVE', receipt: { warehouse: { userId: operatorId } } }, include: { receipt: { select: { receiptNumber: true, bookingId: true, commodity: true, warehouse: { select: { name: true } } } } } });
+    const awards = await this.prisma.auctionAward.findMany({ where: { id: { in: holds.map((h) => h.referenceId) } }, include: { auction: { select: { auctionNumber: true, transportBy: true, deliveryBy: true } } } });
+    const buyers = await this.prisma.user.findMany({ where: { id: { in: awards.map((a) => a.buyerId) } }, select: { id: true, profile: { select: { fullName: true } } } });
+    const pending = await this.prisma.gateOutPass.findMany({ where: { bookingId: { in: holds.map((h) => h.receipt.bookingId) }, status: 'PENDING' }, select: { bookingId: true } });
+    // No price: the warehouse only needs to know what leaves and for whom.
+    return holds.flatMap((h) => {
+      const a = awards.find((x) => x.id === h.referenceId);
+      return a ? [{ awardId: a.id, awardNumber: a.awardNumber, auctionNumber: a.auction.auctionNumber, bookingId: h.receipt.bookingId, receiptNumber: h.receipt.receiptNumber, commodity: h.receipt.commodity, warehouse: h.receipt.warehouse.name, buyer: buyers.find((b) => b.id === a.buyerId)?.profile?.fullName ?? 'Buyer', tons: Number(h.quantityTons), transportBy: a.auction.transportBy, deliveryBy: a.auction.deliveryBy, pending: pending.some((x) => x.bookingId === h.receipt.bookingId) }] : [];
+    });
   }
 
   private positiveTons(value: unknown): number {
@@ -1159,6 +1184,7 @@ export class WarehouseService {
         ['Commodity', pass.booking.variety ? `${pass.booking.commodity} (${pass.booking.variety})` : pass.booking.commodity],
         ['Quantity Authorized', `${pass.quantityTons} tons`],
         ['Approved By', isAdmin ? 'AgriConnect Admin' : 'Depositor (goods owner)'],
+        ...(await this.releasedTo((pass as any).auctionAwardId)),
       ],
       lineItems: [{ label: 'This pass authorizes the bearer to remove the above quantity of goods from the warehouse.' }],
       footerNote: 'Present this pass, along with valid ID, to warehouse security to collect the goods.',
@@ -1194,6 +1220,13 @@ export class WarehouseService {
     return approved;
   }
 
+  private async releasedTo(awardId?: string | null): Promise<[string, string][]> {
+    if (!awardId) return [];
+    const award = await this.prisma.auctionAward.findUnique({ where: { id: awardId } });
+    const buyer = award && await this.prisma.user.findUnique({ where: { id: award.buyerId }, select: { profile: { select: { fullName: true } } } });
+    return award ? [['Released To', `${buyer?.profile?.fullName ?? 'Buyer'} (auction award ${award.awardNumber})`]] : [];
+  }
+
   async rejectGateOut(userId: string, userRole: string, passId: string, rejectionNote?: string) {
     const pass = await this.prisma.gateOutPass.findUnique({ where: { id: passId }, include: { warehouse: { select: { userId: true } } } });
     if (!pass) throw new NotFoundException('Gate-out request not found');
@@ -1208,7 +1241,10 @@ export class WarehouseService {
         data: { status: 'REJECTED', approvedById: userId, approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR', approvedAt: new Date(), rejectionNote },
       });
       if (moved.count === 0) throw new BadRequestException('This request was just decided — refresh and check its status');
-      await this.stock.release(tx, 'gate_out', passId, userId);
+      // Goods sold by auction go back to the winner's reservation, not to free stock.
+      const sold = moved.count && (pass as any).auctionAwardId ? await tx.auctionAward.findUnique({ where: { id: (pass as any).auctionAwardId }, select: { id: true, status: true } }) : null;
+      if (sold?.status === 'CONFIRMED') await this.stock.moveHold(tx, { type: 'gate_out', id: passId }, { type: 'auction_award', id: sold.id, kind: 'AUCTION' }, pass.quantityTons, userId);
+      else await this.stock.release(tx, 'gate_out', passId, userId);
       return tx.gateOutPass.findUniqueOrThrow({ where: { id: passId } });
     });
     await this.notifications.notify({

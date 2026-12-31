@@ -16,6 +16,7 @@ import { SettingsModule } from './settings/settings.module';
 import { StockModule } from './stock/stock.module';
 import { InstitutionsModule } from './institutions/institutions.module';
 import { LoansModule } from './loans/loans.module';
+import { AuctionsModule } from './auctions/auctions.module';
 import { WarehouseModule } from './warehouse/warehouse.module';
 import { TestingModule } from './testing/testing.module';
 import { PaymentsModule } from './payments/payments.module';
@@ -68,6 +69,7 @@ import { envValidationSchema } from './config/env.validation';
     StockModule,
     InstitutionsModule,
     LoansModule,
+    AuctionsModule,
     WarehouseModule,
     TestingModule,
     PaymentsModule,

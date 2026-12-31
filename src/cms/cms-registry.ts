@@ -71,6 +71,8 @@ export const CMS_PAGES: Record<string, CmsPageDef> = {
       'services.warehouse.desc': f('Services menu', 'Warehousing - description', 'Storage and digital receipts', T),
       'services.loans.label': f('Services menu', 'eLoan - name', 'eLoan', T),
       'services.loans.desc': f('Services menu', 'eLoan - description', 'Bank loans against stored goods', T),
+      'services.auctions.label': f('Services menu', 'eAuction - name', 'eAuction', T),
+      'services.auctions.desc': f('Services menu', 'eAuction - description', 'Live auctions of certified crops', T),
     },
   },
   footer: {

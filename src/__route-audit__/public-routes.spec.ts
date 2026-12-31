@@ -70,6 +70,8 @@ const EXPECTED_PUBLIC = [
   'GET /transport/track/:id',
   // eLoan: published bank products only (no applicant or bank-internal data)
   'GET /loans/products',
+  // eAuction: published auctions with bidder numbers only (no names, no reserve price); ':id/stream' is the live feed of ':id/live'
+  'GET /auctions', 'GET /auctions/:id', 'GET /auctions/:id/bids', 'GET /auctions/:id/live', 'GET /auctions/:id/stream',
   // probes
   'GET /health', 'GET /health/live', 'GET /health/ready',
 ];
