@@ -8,6 +8,8 @@ The analyzer is **off** after deployment. It cannot be turned on until an Anthro
 
 **Not tested yet: the real Claude service and real rice photos.** Tests used a local stand-in for Claude and drawn grains.
 
+**Update, 1 January 2027 (branch `feat/rice-report-format`, local only):** the report now follows the layout of `RiceAnalyzer_v21.html`. The first M4 version used AgriConnect's own layout, and this handover did not say so. See [section 16](#16-report-in-the-original-format).
+
 ## Owner's decisions
 
 | Decision | How it was built |
@@ -146,3 +148,37 @@ A code rollback does not undo the migration.
 2. M4 is committed locally on `feat/m4-rice-analyzer`. Pushing and releasing need separate approval.
 3. The owner supplies real rice scans; compare the results with hand measurements.
 4. Start M5 (final integration) when the owner asks.
+
+## 16. Report in the original format
+
+**Restored from `RiceAnalyzer_v21.html`:** section order, validation list, main and other varieties, a tile for each grain, coloured bars, defects, size and colour breakdown, things a photo cannot show, PDF with separate tables, full Excel report with a grain sheet, and comparison as PDF and Excel.
+
+**Kept different on purpose**
+
+| Original | AgriConnect | Why |
+|---|---|---|
+| "Inspection Report" | "Photo Report", with "Indicative only. Not a laboratory certificate." | It must not look like a certificate |
+| Shows guessed sizes without a ruler | Leaves them blank | Guessed sizes are never kept |
+| Labels head broken as 75% or more | 65 to 84%, and B1 as 50 to 64% | These are the limits the original's measuring code uses |
+| Price tier and market shown as facts | Labelled as Claude's opinion, and only beside a real score | Buyers could mistake them for a grade |
+| FSSAI and Codex lines | Left out, and not saved | A photo cannot show that rice meets a food standard |
+| Contact typed for each scan | Taken from the owner's account. Buyers never see it, the reference or the grain list | Privacy |
+| Missing figures could be marked "best" | Only real figures are compared | Correctness |
+| Print button | Print the PDF | One layout to maintain |
+
+**Code:** `src/rice/rice-report.ts` (PDF, Excel, comparison), `checksOf` and `opinionOf` in `rice.util.ts`, and a small Excel writer, `src/common/xlsx`. No new package.
+**API:** new `GET /rice-scans/compare?ids=&format=` (2 to 5 of the person's own scans); `GET /rice-scans/:id/report` accepts `format=pdf` or `xlsx`. A scan now also returns `checks`, and to its owner `contact` and the group of each grain.
+**Database:** no migration. The extra details are stored in the existing `assessment` field. Scans saved earlier still open; details that were not stored are left out or shown as not assessed.
+**Instructions to Claude:** unchanged.
+**Release:** backend first, then frontend.
+
+| Check | Result |
+|---|---|
+| Backend unit tests | 1,410 passed, 1 skipped |
+| Database tests | 237 passed |
+| Rice journey on the running backend | 115 of 115 checks passed |
+| Frontend tests | 492 passed |
+| Type check, lint, builds | Passed, no errors |
+
+Both Excel files were opened in Microsoft Excel. The screens were checked at computer and phone size, with a stand-in for Claude.
+**Still not tested:** the real Claude service and real rice photos.

@@ -41,6 +41,21 @@ describeDb('e-Rice Analyzer (real database)', () => {
     expect(n[0]).toMatchObject({ type: 'ANALYSIS_UPDATE', data: { route: '/rice-analyzer', tab: 'history', entityId: s.id } });
   });
 
+  it('reports as PDF and Excel, and compares only the person’s own completed scans', async () => {
+    const u = await makeUser(prisma, 'FARMER'), other = await makeUser(prisma, 'FARMER');
+    await prisma.userProfile.create({ data: { userId: u.id, fullName: 'Test Owner' } });
+    const a = await scan(u.id, { sampleReference: 'Bag A' }), b = await scan(u.id, { measurement: bad }), theirs = await scan(other.id);
+    expect(a).toMatchObject({ checks: { overall: 'PASS' }, contact: { name: 'Test Owner' }, assessment: { opinion: { priceTier: null } } });
+    expect(a.grains[0]).toEqual([7.2, 1.8, 'Whole']); expect(a.grains[99][2]).toBe('B2');
+    const pdf = await rice.report(u.id, a.id), xlsx = await rice.report(u.id, a.id, 'xlsx');
+    expect([pdf.fileName, xlsx.fileName]).toEqual([`${a.scanNumber}.pdf`, `${a.scanNumber}.xlsx`]);
+    expect(files.get(`rice-reports/${a.id}/${a.scanNumber}.pdf`)!.subarray(0, 4).toString()).toBe('%PDF'); expect(files.get(`rice-reports/${a.id}/${a.scanNumber}.xlsx`)!.subarray(0, 2).toString()).toBe('PK');
+    const c: any = await rice.compare(u.id, [b.id, a.id]);
+    expect(c.scans.map((x: any) => x.id)).toEqual([b.id, a.id]); expect(c.rows.find((x: any) => x.label === 'Total broken, %')).toMatchObject({ values: [null, 10], best: [] });
+    expect((await rice.compare(u.id, [a.id, b.id], 'xlsx') as any).url).toMatch(/\.xlsx$/);
+    await expect(rice.compare(u.id, [a.id, theirs.id])).rejects.toThrow(/not found/i); await expect(rice.compare(u.id, [a.id, a.id])).rejects.toThrow(/Choose 2/); await expect(rice.report(other.id, a.id, 'xlsx')).rejects.toThrow(/not found/i);
+  });
+
   it('gives no size, breakage, score or grade when measuring failed', async () => {
     const s = await scan((await makeUser(prisma, 'BUYER')).id, { measurement: bad });
     expect(s).toMatchObject({ status: 'COMPLETED', results: null, score: null, grade: null, grains: [], measuring: { ok: false, reason: 'Too many grains touch each other.' } });
@@ -102,7 +117,7 @@ describeDb('e-Rice Analyzer (real database)', () => {
     expect(linked.links).toHaveLength(2);
     const shown = await rice.shownOn(buyer.id, { productId: listing.id });
     expect(shown).toHaveLength(1);
-    expect(JSON.stringify(shown)).not.toMatch(/private ref|sampleReference|hasImage|imageKey|imageExpires|userId|"links"/);
+    expect(JSON.stringify(shown)).not.toMatch(/"contact"|"grains"|private ref|sampleReference|hasImage|imageKey|imageExpires|userId|"links"/);
     expect((await rice.report(buyer.id, s.id)).url).toContain('-shared.pdf');
     await expect(rice.imageUrl(buyer.id, s.id)).rejects.toThrow(/not found/i);
     await expect(rice.unlink(buyer.id, linked.links.find((l: any) => l.targetId === listing.id)!.id)).rejects.toThrow(/not found/i);

@@ -472,6 +472,7 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | GET | `/rice-scans/info` | Rice | Public / token |
 | GET | `/rice-scans/my` | Rice | APPROVED account |
 | GET | `/rice-scans/link-options` | Rice | APPROVED account |
+| GET | `/rice-scans/compare` | Rice | APPROVED account |
 | GET | `/rice-scans/for/listing/:id` | Rice | APPROVED account |
 | GET | `/rice-scans/for/auction/:id` | Rice | APPROVED account |
 | POST | `/rice-scans/` | Rice | APPROVED account |
