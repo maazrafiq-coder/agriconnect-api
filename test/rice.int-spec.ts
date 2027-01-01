@@ -157,4 +157,25 @@ describeDb('e-Rice Analyzer (real database)', () => {
     release(); await new Promise((r) => setTimeout(r, 80));
     expect(await rice.get(u.id, s.id)).toMatchObject({ status: 'FAILED', failureReason: expect.stringMatching(/interrupted/), score: null });
   });
+
+  it('rests while the analyzer is off, but not before every due photo is deleted, and wakes for a new scan', async () => {
+    const u = await makeUser(prisma, 'FARMER'), s = await scan(u.id);
+    const due = async (id: string) => {
+      await prisma.$executeRawUnsafe('ALTER TABLE rice_scans DISABLE TRIGGER rice_scans_finished_frozen');
+      await prisma.riceScan.update({ where: { id }, data: { imageExpiresAt: new Date(Date.now() - 1000) } });
+      await prisma.$executeRawUnsafe('ALTER TABLE rice_scans ENABLE TRIGGER rice_scans_finished_frozen');
+    };
+    const look = jest.spyOn(rice, 'removeImages');
+    await config.save({ enabled: false }, admin.id);
+    await due(s.id);
+    failDelete = true; await rice.tidy();
+    failDelete = false; await rice.tidy(); // still awake, because the photo was not deleted yet
+    expect(files.has(`rice-scans/${s.id}.jpg`)).toBe(false);
+    await rice.tidy(); await rice.tidy();
+    expect(look).toHaveBeenCalledTimes(2);
+    await config.save({ enabled: true }, admin.id);
+    await scan(u.id); await rice.tidy();
+    expect(look).toHaveBeenCalledTimes(3);
+    look.mockRestore();
+  });
 });

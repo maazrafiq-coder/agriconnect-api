@@ -72,3 +72,9 @@ instance each has its own counters.
 
 ## 10. Known open items (see MIGRATION_NOTES_R3_M9.md)
 Dependency vulnerabilities needing major upgrades; public profile endpoint scope; no automated backups; no SMS provider.
+
+## Background checks and server sleeping
+
+- The auction clock (every 2 seconds) and the rice photo clean-up (every 10 minutes) pause while their service is off and nothing is open, so an idle server can sleep. They look again hourly and start at once when the service is turned on.
+- Turning auctions off does not stop auctions, deposits, awards or quality cases that have already started.
+- A sleeping server runs no jobs. Turn off Serverless in Railway, for the API and the database, before opening eAuction, eLoan or eInsurance. Otherwise auctions close late and reminders are not sent.
