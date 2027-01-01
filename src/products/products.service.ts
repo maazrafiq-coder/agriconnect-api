@@ -277,7 +277,7 @@ export class ProductsService {
   // Listing states a guest/other user may open. Everything else (DRAFT,
   // PENDING_REVIEW, REJECTED, PAUSED, REMOVED) is visible only to the
   // owner, admins/moderators, or someone who already has an offer on it.
-  private static readonly PUBLIC_STATUSES: ProductStatus[] = [
+  static readonly PUBLIC_STATUSES: ProductStatus[] = [
     ProductStatus.ACTIVE, ProductStatus.UNDER_OFFER, ProductStatus.SOLD,
   ];
 

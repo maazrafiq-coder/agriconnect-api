@@ -74,6 +74,7 @@ const EXPECTED_PUBLIC = [
   'GET /auctions', 'GET /auctions/:id', 'GET /auctions/:id/bids', 'GET /auctions/:id/live', 'GET /auctions/:id/stream',
   // eInsurance: published insurer products (no payment details, no applicants)
   'GET /insurance/products',
+  'GET /rice-scans/info', // on or off, and the limits only
   // probes
   'GET /health', 'GET /health/live', 'GET /health/ready',
 ];

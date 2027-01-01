@@ -75,6 +75,8 @@ export const CMS_PAGES: Record<string, CmsPageDef> = {
       'services.auctions.desc': f('Services menu', 'eAuction - description', 'Live auctions of certified crops', T),
       'services.insurance.label': f('Services menu', 'eInsurance - name', 'eInsurance', T),
       'services.insurance.desc': f('Services menu', 'eInsurance - description', 'Cover for crops, transport and stored goods', T),
+      'services.rice.label': f('Services menu', 'Rice Analyzer - name', 'e-Rice Analyzer', T),
+      'services.rice.desc': f('Services menu', 'Rice Analyzer - description', 'Indicative rice quality from a photo', T),
     },
   },
   footer: {

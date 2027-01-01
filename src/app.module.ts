@@ -18,6 +18,7 @@ import { InstitutionsModule } from './institutions/institutions.module';
 import { LoansModule } from './loans/loans.module';
 import { AuctionsModule } from './auctions/auctions.module';
 import { InsuranceModule } from './insurance/insurance.module';
+import { RiceModule } from './rice/rice.module';
 import { WarehouseModule } from './warehouse/warehouse.module';
 import { TestingModule } from './testing/testing.module';
 import { PaymentsModule } from './payments/payments.module';
@@ -72,6 +73,7 @@ import { envValidationSchema } from './config/env.validation';
     LoansModule,
     AuctionsModule,
     InsuranceModule,
+    RiceModule,
     WarehouseModule,
     TestingModule,
     PaymentsModule,

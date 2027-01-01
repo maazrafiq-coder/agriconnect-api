@@ -1,7 +1,7 @@
 {
   "name": "agriconnect-api",
   "version": "1.0.0",
-  "description": "AgriConnect Pakistan \u2014 Agriculture Marketplace API",
+  "description": "AgriConnect Pakistan — Agriculture Marketplace API",
   "author": "AgriConnect PK",
   "private": true,
   "license": "UNLICENSED",
@@ -30,6 +30,7 @@
     "typecheck:strict": "tsc -p tsconfig.strict.json"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@aws-sdk/client-s3": "^3.1114.0",
     "@aws-sdk/s3-request-presigner": "^3.1114.0",
     "@nestjs/common": "^10.3.0",

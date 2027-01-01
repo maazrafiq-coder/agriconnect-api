@@ -428,6 +428,7 @@ enum NotificationType {
   LOAN_UPDATE
   AUCTION_UPDATE
   INSURANCE_UPDATE
+  ANALYSIS_UPDATE
   SYSTEM
 }
 
@@ -603,6 +604,7 @@ model User {
   insuranceRequests    InsuranceQuoteRequest[]
   insurancePolicies    InsurancePolicy[]
   insuranceClaims      InsuranceClaim[]
+  riceScans            RiceScan[]
 
 
   @@index([role])
@@ -739,6 +741,7 @@ model Product {
   receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
   ratings          Rating[]
   auctionId        String?         // M2: created by this auction for its order; never on the marketplace
+  riceScanLinks    RiceScanLink[]
 
 
   @@index([sellerId])
@@ -2950,6 +2953,7 @@ model Auction {
   events       AuctionEvent[]
   awards       AuctionAward[]
   deposits     AuctionDeposit[]
+  riceScanLinks RiceScanLink[]
 
   @@unique([creatorId, clientRequestId])
   @@index([status, startsAt])
@@ -3610,4 +3614,77 @@ model InsuranceComplaint {
   @@index([status])
   @@index([policyId])
   @@map("insurance_complaints")
+}
+
+// ─── M4: e-RICE ANALYZER ─────────────────────────────────────────────────────
+// Indicative photo assessments. They are kept apart from laboratory reports and lot certificates on purpose.
+
+enum RiceSampleType {
+  MILLED_RICE
+  BROWN_RICE
+  PADDY
+}
+
+enum RiceScanStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model RiceScan {
+  id              String         @id @default(uuid())
+  scanSeq         Int            @unique @default(autoincrement())
+  scanNumber      String         @unique
+  userId          String
+  clientRequestId String?
+  sampleType      RiceSampleType
+  sampleReference String?
+  variety         String? // as declared by the user
+  moisturePct     Decimal?       @db.Decimal(4, 1) // the user's own meter reading
+  status          RiceScanStatus @default(PROCESSING)
+  failureReason   String?
+  countsToLimit   Boolean        @default(true) // false when AgriConnect or Claude failed, not the photo
+  analyzerVersion String
+  model           String?
+  consentAt       DateTime // the user agreed that this photo is sent to Anthropic
+  measurement     Json // what the browser measured: scale, grains, grains left out
+  results         Json? // figures worked out here from the measured grains; null when measuring failed
+  assessment      Json? // Claude's visual assessment
+  score           Int?
+  grade           String?
+  imageKey        String?
+  imageExpiresAt  DateTime
+  imageDeletedAt  DateTime?
+  inputTokens     Int?
+  outputTokens    Int?
+  createdAt       DateTime       @default(now())
+  completedAt     DateTime?
+
+  user  User           @relation(fields: [userId], references: [id])
+  links RiceScanLink[]
+
+  @@unique([userId, clientRequestId])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([imageExpiresAt])
+  @@map("rice_scans")
+}
+
+// Shows a scan on one of the owner's listings or auctions. Never a certificate.
+model RiceScanLink {
+  id        String    @id @default(uuid())
+  scanId    String
+  productId String?
+  auctionId String?
+  createdAt DateTime  @default(now())
+  removedAt DateTime?
+
+  scan    RiceScan @relation(fields: [scanId], references: [id])
+  product Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  auction Auction? @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@index([scanId])
+  @@index([productId])
+  @@index([auctionId])
+  @@map("rice_scan_links")
 }

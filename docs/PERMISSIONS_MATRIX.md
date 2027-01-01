@@ -466,3 +466,18 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | POST | `/auctions/:id/decline-offers` | Auctions | APPROVED account |
 | GET | `/auctions/:id/deposit` | Auctions | APPROVED account |
 | POST | `/auctions/:id/deposit` | Auctions | APPROVED account |
+| GET | `/rice-scans/admin/overview` | RiceAdmin | APPROVED account |
+| GET | `/rice-scans/admin/config` | RiceAdmin | APPROVED account |
+| PUT | `/rice-scans/admin/config` | RiceAdmin | APPROVED account |
+| GET | `/rice-scans/info` | Rice | Public / token |
+| GET | `/rice-scans/my` | Rice | APPROVED account |
+| GET | `/rice-scans/link-options` | Rice | APPROVED account |
+| GET | `/rice-scans/for/listing/:id` | Rice | APPROVED account |
+| GET | `/rice-scans/for/auction/:id` | Rice | APPROVED account |
+| POST | `/rice-scans/` | Rice | APPROVED account |
+| DELETE | `/rice-scans/links/:id` | Rice | APPROVED account |
+| GET | `/rice-scans/:id` | Rice | APPROVED account |
+| GET | `/rice-scans/:id/image` | Rice | APPROVED account |
+| DELETE | `/rice-scans/:id/image` | Rice | APPROVED account |
+| GET | `/rice-scans/:id/report` | Rice | APPROVED account |
+| POST | `/rice-scans/:id/links` | Rice | APPROVED account |

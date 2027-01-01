@@ -72,6 +72,11 @@ export class StorageService {
     }
   }
 
+  /** Like deleteObject, but reports a failure, for files we promised to delete. */
+  async removeObject(key: string): Promise<void> {
+    await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+  }
+
   // Short-lived, single-object, read-only signed URL. Used for both:
   //  - private files (KYC docs, clarification attachments) behind our
   //    own signed-JWT-token proxy endpoint (see resolveKycFileToken /

@@ -22,7 +22,7 @@
 export type EntityType =
   | 'offer' | 'order' | 'transport' | 'testing' | 'booking' | 'invoice'
   | 'grn' | 'receipt' | 'gateout' | 'lien' | 'listing' | 'kyc' | 'clarification' | 'message' | 'loan' | 'institution' | 'auction' | 'award' | 'qualitycase'
-  | 'insurancequote' | 'insurancepolicy' | 'insuranceclaim';
+  | 'insurancequote' | 'insurancepolicy' | 'insuranceclaim' | 'ricescan';
 
 export interface Destination {
   link: string;
@@ -39,12 +39,13 @@ export const ROUTE_TABS: Record<string, string[]> = {
   '/warehouse': ['browse', 'bookings', 'receipts'],
   '/warehouse-portal': ['overview', 'invoices', 'gateout', 'pledges', 'listing', 'review'],
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
-  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'auctions', 'insurance', 'settings', 'security'],
+  '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'auctions', 'insurance', 'rice', 'settings', 'security'],
   '/testing-portal': ['requests', 'transport', 'services', 'certificates', 'review'],
   '/transport-portal': [],
   '/bank-portal': ['overview', 'applications', 'loans', 'products', 'deposits', 'institution'],
   '/auctions': [],
   '/insurance': ['products', 'my'],
+  '/rice-analyzer': ['new', 'history'],
   '/insurer-portal': ['overview', 'quotations', 'policies', 'claims', 'products', 'complaints', 'institution'],
 };
 
