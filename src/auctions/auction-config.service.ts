@@ -39,10 +39,14 @@ export const DEFAULT_CONFIG: AuctionConfig = {
 
 @Injectable()
 export class AuctionConfigService {
+  /** Set by the auction clock, so it starts again as soon as auctions are found to be open. */
+  onOpen?: () => void;
   constructor(private prisma: PrismaService) {}
 
   async enabled(): Promise<boolean> {
-    return (await this.prisma.platformSetting.findUnique({ where: { key: ENABLED } }))?.value === 'true';
+    const on = (await this.prisma.platformSetting.findUnique({ where: { key: ENABLED } }))?.value === 'true';
+    if (on) this.onOpen?.();
+    return on;
   }
 
   async requireEnabled() {
@@ -53,6 +57,7 @@ export class AuctionConfigService {
     if (typeof enabled !== 'boolean') throw new BadRequestException('Choose on or off.');
     await this.prisma.platformSetting.upsert({ where: { key: ENABLED }, create: { key: ENABLED, value: String(enabled), updatedById: adminId }, update: { value: String(enabled), updatedById: adminId } });
     await recordAudit(this.prisma, adminId, 'eauction_flag_changed', 'setting', ENABLED, { enabled });
+    if (enabled) this.onOpen?.();
     return { enabled };
   }
 

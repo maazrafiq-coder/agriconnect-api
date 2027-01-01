@@ -44,7 +44,7 @@ describeDb('eAuction (real database)', () => {
     bidding = new AuctionBiddingService(p, svc.notifications, svc.stock, auctions, certs, live);
     deposits = new AuctionDepositsService(p, svc.notifications, svc.storage, inst, cfg, auctions);
     closing = new AuctionClosingService(p, svc.notifications, svc.settings, svc.storage, svc.stock, auctions, certs, deposits, live);
-    cases = new QualityCasesService(p, svc.notifications, svc.storage, auctions, certs, deposits); jobs = new AuctionJobsService(p, auctions, closing, deposits, cases);
+    cases = new QualityCasesService(p, svc.notifications, svc.storage, auctions, certs, deposits); jobs = new AuctionJobsService(p, auctions, closing, deposits, cases, cfg);
     await new QualityService(p).seedDefaults();
     for (const u of [['Tons', '1000'], ['KG', '1']]) if (!(await prisma.unit.findFirst({ where: { name: { equals: u[0], mode: 'insensitive' }, categoryId: null } }))) await prisma.unit.create({ data: { name: u[0], symbol: u[0], dimension: 'WEIGHT', factorToBase: u[1] } as any });
     [admin, operator, seller, buyer, buyer2] = await Promise.all([person('ADMIN'), person('WAREHOUSE'), person('FARMER'), person('BUYER'), person('MILLER')]);
@@ -581,6 +581,19 @@ describeDb('eAuction (real database)', () => {
       expect((await auctions.list({})).data).toEqual([]);
       await expect(auctions.create(as(seller), terms({ receiptId: lot.receiptId }))).rejects.toThrow(/not open yet/);
       await bid(buyer, a.id, 100000); await end(a.id);
+      expect((await auctions.detail(a.id)).status).toBe('AWARDED');
+    } finally { await cfg.setEnabled(true, admin.id); }
+  });
+
+  it('the clock still closes a running auction after auctions were turned off', async () => {
+    const a = await liveAuction();
+    await bid(buyer, a.id, 100000);
+    await cfg.setEnabled(false, admin.id);
+    try {
+      expect(await jobs.openWork()).toBe(true);
+      await jobs.sweep();
+      await shift(a.id, { closesAt: -1 });
+      await jobs.tick();
       expect((await auctions.detail(a.id)).status).toBe('AWARDED');
     } finally { await cfg.setEnabled(true, admin.id); }
   });

@@ -9,6 +9,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { destination } from '../notifications/destinations';
+import { IdlePause } from '../common/utils/idle-pause.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { recordAudit } from '../common/utils/audit.util';
 import { renderPdfDocument } from '../common/pdf/pdf.util';
@@ -28,6 +29,7 @@ const live = { where: { removedAt: null }, include: { product: { select: { id: t
 @Injectable()
 export class RiceService {
   private readonly logger = new Logger(RiceService.name);
+  private readonly idle = new IdlePause();
   constructor(private prisma: PrismaService, private storage: StorageService, private notifications: NotificationsService, private config: RiceConfigService, private claude: RiceClaudeService) {}
 
   // ─── NEW SCAN ─────────────────────────────────────────────────────────────
@@ -39,6 +41,7 @@ export class RiceService {
     const again = key && (await this.prisma.riceScan.findUnique({ where: { userId_clientRequestId: { userId, clientRequestId: key } } }));
     if (again) return this.get(userId, again.id);
     const cfg = await this.config.requireOpen();
+    this.idle.wake();
     if (!file?.buffer?.length) throw new BadRequestException('Attach a photo of the rice.');
     if (file.buffer.length > MAX_IMAGE_BYTES) throw new BadRequestException('The photo is too large. It must be 3.5 MB or smaller.');
     if (detectUploadMime(file.buffer) !== 'image/jpeg') throw new BadRequestException('Only JPG photos can be analysed.');
@@ -213,11 +216,15 @@ export class RiceService {
   // ─── HOUSEKEEPING ─────────────────────────────────────────────────────────
   @Cron(CronExpression.EVERY_10_MINUTES)
   async tidy() {
+    if (this.idle.paused) return;
     try {
       // A restart in the middle of an analysis leaves it unfinished; close it so the user can try again.
       const stuck = await this.prisma.riceScan.updateMany({ where: { status: 'PROCESSING', createdAt: { lt: new Date(Date.now() - STUCK_MINUTES * 60_000) } }, data: { status: 'FAILED', failureReason: 'The analysis was interrupted. Please try again.', countsToLimit: false, imageExpiresAt: new Date(), completedAt: new Date() } });
       if (stuck.count) this.logger.warn(`${stuck.count} interrupted scans closed`);
       await this.removeImages();
+      // While the analyzer is off, an hourly look is enough to delete photos on time.
+      await this.idle.check(async () => !(await this.config.info()).enabled && !(await this.prisma.riceScan.findFirst({
+        where: { OR: [{ status: 'PROCESSING' }, { imageKey: { not: null }, imageExpiresAt: { lte: new Date() } }] }, select: { id: true } })));
     } catch (e: any) { this.logger.error(`Rice scan housekeeping failed: ${e?.message}`); }
   }
   /** Deletes photos whose time is up. A photo is recorded as deleted only after the storage confirmed it. */

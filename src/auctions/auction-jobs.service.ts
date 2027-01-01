@@ -5,6 +5,8 @@ import { Cron, CronExpression, Interval } from '@nestjs/schedule';
 import { NotificationType } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { destination } from '../notifications/destinations';
+import { IdlePause } from '../common/utils/idle-pause.util';
+import { AuctionConfigService } from './auction-config.service';
 import { AuctionsService } from './auctions.service';
 import { AuctionClosingService } from './auction-closing.service';
 import { AuctionDepositsService } from './auction-deposits.service';
@@ -15,7 +17,10 @@ export class AuctionJobsService {
   private readonly logger = new Logger(AuctionJobsService.name);
   private ticking = false;
   private sweeping = false;
-  constructor(private prisma: PrismaService, private auctions: AuctionsService, private closing: AuctionClosingService, private deposits: AuctionDepositsService, private cases: QualityCasesService) {}
+  private readonly idle = new IdlePause();
+  constructor(private prisma: PrismaService, private auctions: AuctionsService, private closing: AuctionClosingService, private deposits: AuctionDepositsService, private cases: QualityCasesService, private config: AuctionConfigService) {
+    config.onOpen = () => this.idle.wake();
+  }
 
   private async each(name: string, ids: { id: string }[], job: (id: string) => Promise<unknown>) {
     for (const { id } of ids) await job(id).catch((e: any) => this.logger.error(`Auction ${name} failed for ${id}: ${e?.message}`)); // one bad auction never holds up the others
@@ -23,7 +28,7 @@ export class AuctionJobsService {
 
   @Interval(2000)
   async tick() {
-    if (this.ticking) return;
+    if (this.ticking || this.idle.paused) return;
     this.ticking = true;
     try {
       const rows = await this.prisma.$queryRaw<{ id: string; job: string }[]>`
@@ -38,13 +43,27 @@ export class AuctionJobsService {
 
   @Cron(CronExpression.EVERY_MINUTE)
   async sweep() {
-    if (this.sweeping) return;
+    if (this.sweeping || this.idle.paused) return;
     this.sweeping = true;
     try {
       for (const [name, job] of [['certificates', () => this.withdrawnCertificates()], ['reminders', () => this.startingSoon()], ['storage', () => this.storageEnding()], ['deposits', () => this.refunds()], ['cases', () => this.cases.sweep()]] as const) {
         await job().catch((e: any) => this.logger.error(`Auction job "${name}" failed: ${e?.message}`));
       }
+      await this.idle.check(async () => !(await this.config.enabled()) && !(await this.openWork())).catch((e: any) => this.logger.error(`Auction idle check failed: ${e?.message}`));
     } finally { this.sweeping = false; }
+  }
+
+  /** Turning auctions off never abandons what has started: the jobs go on until all of this is finished. */
+  async openWork() {
+    const id = { select: { id: true } } as const;
+    const found = await Promise.all([
+      this.prisma.auction.findFirst({ where: { status: { in: ['SUBMITTED', 'SCHEDULED', 'LIVE', 'CLOSED'] } }, ...id }),
+      this.prisma.stockHold.findFirst({ where: { kind: 'AUCTION', status: 'ACTIVE' }, ...id }),
+      this.prisma.auctionDeposit.findFirst({ where: { status: { in: ['REPORTED', 'VERIFIED'] } }, ...id }),
+      this.prisma.auctionAward.findFirst({ where: { status: 'CONFIRMED', OR: [{ orderId: null }, { order: { status: { notIn: ['COMPLETED', 'CANCELLED'] } } }] }, ...id }),
+      this.prisma.qualityCase.findFirst({ where: { status: { in: ['INSPECTION', 'DISCREPANCY', 'VERIFICATION', 'UNDER_REVIEW'] } }, ...id }),
+    ]);
+    return found.some(Boolean);
   }
 
   /** A live auction stops when its certificate is suspended or revoked. */
