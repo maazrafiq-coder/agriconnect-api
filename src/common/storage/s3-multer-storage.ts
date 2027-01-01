@@ -1,7 +1,7 @@
 import { StorageEngine } from 'multer';
 import { ConfigService } from '@nestjs/config';
 import { extname } from 'path';
-import { fromBuffer } from 'file-type';
+import { detectUploadMime } from '../utils/file-signature.util';
 import { buildS3Client } from './storage.service';
 import { PutObjectCommand, DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
 
@@ -71,8 +71,8 @@ class S3MulterStorage implements StorageEngine {
       try {
         const buffer = Buffer.concat(chunks);
 
-        const detected = await fromBuffer(buffer);
-        if (!detected || !this.allowed.has(detected.mime)) {
+        const mime = detectUploadMime(buffer);
+        if (!mime || !this.allowed.has(mime)) {
           cb(
             new Error(
               `File "${file.originalname}" failed content verification. Only genuine JPG, PNG, and PDF files are accepted.`,
@@ -90,7 +90,7 @@ class S3MulterStorage implements StorageEngine {
             Bucket: this.bucket,
             Key: key,
             Body: buffer,
-            ContentType: detected.mime,
+            ContentType: mime,
           }),
         );
 
@@ -102,7 +102,7 @@ class S3MulterStorage implements StorageEngine {
           size: buffer.length,
           // The VERIFIED type (from the bytes), not the client's claim, so
           // services can enforce "images only" without trusting the browser.
-          mimetype: detected.mime,
+          mimetype: mime,
         });
       } catch (err) {
         cb(err);
