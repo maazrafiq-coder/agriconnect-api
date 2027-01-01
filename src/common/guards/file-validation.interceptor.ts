@@ -3,7 +3,7 @@ import {
   BadRequestException,
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
-import { fromBuffer } from 'file-type';
+import { detectUploadMime } from '../utils/file-signature.util';
 import * as fs from 'fs/promises';
 
 const ALLOWED_MIME_TYPES = new Set([
@@ -53,12 +53,12 @@ export class FileValidationInterceptor implements NestInterceptor {
 
     for (const file of files) {
       const buffer = await fs.readFile(file.path);
-      const detected = await fromBuffer(buffer);
+      const mime = detectUploadMime(buffer);
 
-      // fromBuffer returns undefined for plain text — but PDFs/images always
+      // detectUploadMime returns undefined for plain text — but PDFs/images always
       // have a detectable signature, so undefined here means the content
       // doesn't match what the filename/mimetype claimed.
-      if (!detected || !ALLOWED_MIME_TYPES.has(detected.mime)) {
+      if (!mime || !ALLOWED_MIME_TYPES.has(mime)) {
         await fs.unlink(file.path).catch(() => {});
         throw new BadRequestException(
           `File "${file.originalname}" failed content verification. Only genuine JPG, PNG, and PDF files are accepted.`,
