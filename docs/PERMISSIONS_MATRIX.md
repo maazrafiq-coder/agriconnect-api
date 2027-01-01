@@ -481,3 +481,4 @@ Account states: **APPROVED** can transact. **SUBMITTED / RECOMMENDED / INFO_REQU
 | DELETE | `/rice-scans/:id/image` | Rice | APPROVED account |
 | GET | `/rice-scans/:id/report` | Rice | APPROVED account |
 | POST | `/rice-scans/:id/links` | Rice | APPROVED account |
+| GET | `/admin/services/summary` | ServicesSummary | APPROVED account |

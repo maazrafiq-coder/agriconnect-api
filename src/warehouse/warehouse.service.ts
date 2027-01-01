@@ -1202,15 +1202,15 @@ export class WarehouseService {
     const approved = await this.prisma.$transaction(async (tx) => {
       const pos = await this.stock.lock(tx, receipt.id);
       if (pos.legacyLien) throw new BadRequestException('These goods were just pledged to a bank, so the gate-out pass cannot be issued.');
+      // A request raised by an older server during a deployment has no hold yet. Reserve before approving: an approved pass counts as gone.
+      if (await tx.gateOutPass.count({ where: { id: passId, status: 'PENDING' } }) && !(await tx.stockHold.findFirst({ where: { referenceType: 'gate_out', referenceId: passId, status: 'ACTIVE' }, select: { id: true } }))) {
+        await this.stock.hold(tx, { receiptId: receipt.id, kind: 'GATE_OUT', quantity: pass.quantityTons, referenceType: 'gate_out', referenceId: passId, actorId: userId });
+      }
       const moved = await tx.gateOutPass.updateMany({
         where: { id: passId, status: 'PENDING' },
         data: { status: 'APPROVED', approvedById: userId, approverRole: isAdmin ? 'ADMIN' : 'DEPOSITOR', approvedAt, passNumber, s3Key },
       });
       if (moved.count === 0) throw new BadRequestException('This request was just decided — refresh and check its status');
-      // A request raised by an older server during a deployment has no hold yet.
-      if (!(await tx.stockHold.findFirst({ where: { referenceType: 'gate_out', referenceId: passId, status: 'ACTIVE' }, select: { id: true } }))) {
-        await this.stock.hold(tx, { receiptId: receipt.id, kind: 'GATE_OUT', quantity: pass.quantityTons, referenceType: 'gate_out', referenceId: passId, actorId: userId });
-      }
       await this.stock.consume(tx, 'gate_out', passId, userId);
       return tx.gateOutPass.findUniqueOrThrow({ where: { id: passId } });
     });

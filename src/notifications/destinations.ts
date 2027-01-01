@@ -41,7 +41,7 @@ export const ROUTE_TABS: Record<string, string[]> = {
   '/account': ['profile', 'edit', 'password', 'documents', 'activity'],
   '/admin': ['dashboard', 'users', 'marketplace', 'payments', 'logistics', 'liens', 'eloan', 'institutions', 'auctions', 'insurance', 'rice', 'settings', 'security'],
   '/testing-portal': ['requests', 'transport', 'services', 'certificates', 'review'],
-  '/transport-portal': [],
+  '/transport-portal': ['shipments', 'review'],
   '/bank-portal': ['overview', 'applications', 'loans', 'products', 'deposits', 'institution'],
   '/auctions': [],
   '/insurance': ['products', 'my'],

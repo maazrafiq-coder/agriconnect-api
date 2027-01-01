@@ -40,6 +40,7 @@ export class LotCertificatesService {
     if (c.validUntil <= (need.until ?? new Date())) return `Certificate ${c.certificateNumber} expires on ${pdfDate(c.validUntil)}, which is too early.`;
     if (!c.lab.isActive || !c.lab.isVerified || !c.lab.user.isActive || c.lab.user.kycStatus !== 'APPROVED') return 'The laboratory that issued this certificate is no longer approved.';
     if (c.certifiedTons.lt(need.tons)) return `Certificate ${c.certificateNumber} covers ${c.certifiedTons} tons, less than the ${need.tons} tons offered.`;
+    if (c.receipt.status === 'UNDER_LIEN') return 'These goods are pledged to a bank and cannot be auctioned until the bank releases them.';
     if (c.receipt.status !== 'ACTIVE') return 'The warehouse receipt for these goods is no longer active.';
     const latest = await db.testingReport.findFirst({ where: { requestId: c.requestId }, orderBy: { version: 'desc' }, select: { version: true } });
     if ((latest?.version ?? 0) !== c.reportVersion) return `The laboratory corrected its report after issuing certificate ${c.certificateNumber}. Ask it for a new certificate.`;
@@ -75,7 +76,7 @@ export class LotCertificatesService {
     }
     const receipt = await this.prisma.warehouseReceipt.findUnique({ where: { id: dto.receiptId }, include: { warehouse: { select: { name: true, address: true, city: true } } } });
     if (!receipt || receipt.ownerId !== userId) throw new NotFoundException('Receipt not found');
-    if (receipt.status !== 'ACTIVE') throw new BadRequestException('This receipt is no longer active.');
+    if (receipt.status !== 'ACTIVE') throw new BadRequestException(receipt.status === 'UNDER_LIEN' ? 'These goods are pledged to a bank, so they cannot be certified for an auction until the bank releases them.' : 'This receipt is no longer active.');
     const when = new Date(dto.preferredDate);
     if (when.getTime() < Date.now()) throw new BadRequestException('Choose a sample collection date in the future.');
     const crop = await this.prisma.crop.findUnique({ where: { id: dto.cropId }, include: { stages: true } });

@@ -111,7 +111,7 @@ export class LoanApplicationsService {
     else if (receipt.status !== 'ACTIVE') problems.push(`This receipt is ${words(receipt.status)}.`);
     else if (!pos.consistent) problems.push('The stock records for this receipt need to be reviewed by AgriConnect first.');
     else if (pos.balance.lte(0)) problems.push('There is no stock left on this receipt.');
-    else if (!pos.available.eq(pos.balance)) problems.push('Part of these goods is waiting to be released. Finish or reject that request first.');
+    else if (!pos.available.eq(pos.balance)) problems.push('Part of these goods is reserved for an auction or waiting to be released. Finish or cancel that first.');
     if (receipt.expiryDate <= new Date()) problems.push('The storage period on this receipt has ended. Ask the warehouse about renewing it.');
     if (sales.listings || sales.orders) problems.push('These goods are listed for sale or part of an open order. Pause the listing or finish the order first.');
     if (p.requiresVerifiedWarehouse && !receipt.warehouse.isVerified) problems.push('This bank only accepts goods in a warehouse verified by AgriConnect.');

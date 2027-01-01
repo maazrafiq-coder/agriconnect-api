@@ -104,6 +104,25 @@ describeDb('Stock ledger (real database)', () => {
     await expect(prisma.stockMovement.delete({ where: { id: m.id } })).rejects.toThrow(/permanent/);
   });
 
+  it('counts a release approved by an older server, which leaves no stock movement', async () => {
+    const { bookingId, receipt } = await stored(10);
+    await prisma.gateOutPass.create({ data: { bookingId, warehouseId: wh.id, depositorId: owner.id, requestedById: operator.id, quantityTons: 4, status: 'APPROVED', approvedById: owner.id, approvedAt: new Date() } });
+    const pos = await svc.stock.position(prisma, receipt.id);
+    expect([+pos.balance, +pos.available]).toEqual([6, 6]);
+    await expect(svc.warehouse.requestGateOut(operator.id, bookingId, 7)).rejects.toThrow(/Only 6 tons/);
+    expect(await svc.stock.inconsistencies()).toContainEqual(expect.objectContaining({ id: receipt.id, problem: 'A release is missing from the stock record' }));
+    // A request the older server raised, approved here, needs all the goods that are left.
+    const old = await prisma.gateOutPass.create({ data: { bookingId, warehouseId: wh.id, depositorId: owner.id, requestedById: operator.id, quantityTons: 6, status: 'PENDING' } });
+    await svc.warehouse.approveGateOut(owner.id, 'FARMER', old.id);
+    expect(+(await svc.stock.position(prisma, receipt.id)).balance).toBe(0);
+    await expect(svc.warehouse.approveGateOut(owner.id, 'FARMER', old.id)).rejects.toThrow(/pending|already|decided/i);
+    // A normal release is recorded once and is not reported.
+    const normal = await stored(5); const pass: any = await svc.warehouse.requestGateOut(operator.id, normal.bookingId, 2);
+    await svc.warehouse.approveGateOut(owner.id, 'FARMER', pass.id);
+    expect(await available(normal.receipt.id)).toBe(3);
+    expect((await svc.stock.inconsistencies()).map((x: any) => x.id)).not.toContain(normal.receipt.id);
+  });
+
   describe('listings taken from a receipt', () => {
     let products: ProductsService;
     const dto = (receiptId: string, quantity = 5) => ({ category: 'it-stock', name: 'Paddy', quantity, unit: 'Tons', askingPrice: 1, minOrderQty: 1, locationCity: 'Lahore', locationProvince: 'Punjab', receiptId }) as any;

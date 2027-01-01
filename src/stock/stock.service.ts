@@ -55,17 +55,22 @@ export class StockService {
   }
 
   async position(db: Tx | PrismaService, receiptId: string): Promise<StockPosition> {
-    const [receipt, moves, holds, lien] = await Promise.all([
+    const [receipt, moves, holds, lien, late] = await Promise.all([
       db.warehouseReceipt.findUnique({ where: { id: receiptId }, select: { quantityTons: true } }),
       db.stockMovement.groupBy({ by: ['kind'], where: { receiptId }, _sum: { quantityTons: true } }),
       db.stockHold.aggregate({ where: { receiptId, status: 'ACTIVE' }, _sum: { quantityTons: true } }),
       db.bankLien.findUnique({ where: { receiptId }, select: { status: true } }),
+      // Releases approved by an older server during a deployment or rollback have no movement: the goods still left.
+      db.$queryRaw<{ tons: number | null }[]>`
+        SELECT SUM(p."quantityTons"::numeric)::float AS "tons" FROM "gate_out_passes" p JOIN "warehouse_receipts" r ON r."bookingId" = p."bookingId"
+        WHERE r."id" = ${receiptId} AND p."status" = 'APPROVED'
+          AND NOT EXISTS (SELECT 1 FROM "stock_movements" m WHERE m."kind" = 'RELEASED' AND m."referenceType" = 'gate_out' AND m."referenceId" = p."id")`,
     ]);
     if (!receipt) throw new NotFoundException('Receipt not found');
     const opening = moves.find((m) => m.kind === 'RECEIVED')?._sum.quantityTons;
     // A receipt issued by an older server during a deployment has no opening entry yet: use its own quantity.
     const received = opening ?? tons(receipt.quantityTons);
-    const balance = moves.filter((m) => m.kind !== 'RECEIVED').reduce((t, m) => t.add(m._sum.quantityTons ?? 0), new D(received));
+    const balance = moves.filter((m) => m.kind !== 'RECEIVED').reduce((t, m) => t.add(m._sum.quantityTons ?? 0), new D(received)).sub(tons(late[0]?.tons ?? 0));
     const held = new D(holds._sum.quantityTons ?? 0);
     const legacyLien = !!lien && LIVE_LIEN_STATUSES.includes(lien.status);
     const free = legacyLien ? new D(0) : balance.sub(held);
@@ -175,14 +180,17 @@ export class StockService {
     return this.prisma.$queryRaw<any[]>`
       SELECT r."id", r."receiptNumber", r."commodity", r."status"::text AS "status", w."name" AS "warehouse",
              m."received"::float AS "receivedTons", m."balance"::float AS "balanceTons", COALESCE(h."held", 0)::float AS "heldTons",
-             CASE WHEN m."balance" < 0 THEN 'More was released than received'
+             CASE WHEN l."receiptId" IS NOT NULL THEN 'A release is missing from the stock record'
+                  WHEN m."balance" < 0 THEN 'More was released than received'
                   WHEN COALESCE(h."held", 0) > m."balance" THEN 'More is on hold than is stored'
                   ELSE 'Closed with stock still recorded' END AS "problem"
       FROM "warehouse_receipts" r
       JOIN "warehouse_profiles" w ON w."id" = r."warehouseId"
       JOIN (SELECT "receiptId", SUM("quantityTons") AS "balance", SUM("quantityTons") FILTER (WHERE "kind" = 'RECEIVED') AS "received" FROM "stock_movements" GROUP BY 1) m ON m."receiptId" = r."id"
       LEFT JOIN (SELECT "receiptId", SUM("quantityTons") AS "held" FROM "stock_holds" WHERE "status" = 'ACTIVE' GROUP BY 1) h ON h."receiptId" = r."id"
-      WHERE m."balance" < 0 OR COALESCE(h."held", 0) > m."balance" OR (r."status" = 'RELEASED' AND m."balance" > 0)
+      LEFT JOIN (SELECT DISTINCT x."id" AS "receiptId" FROM "gate_out_passes" p JOIN "warehouse_receipts" x ON x."bookingId" = p."bookingId"
+                 WHERE p."status" = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM "stock_movements" s WHERE s."kind" = 'RELEASED' AND s."referenceType" = 'gate_out' AND s."referenceId" = p."id")) l ON l."receiptId" = r."id"
+      WHERE l."receiptId" IS NOT NULL OR m."balance" < 0 OR COALESCE(h."held", 0) > m."balance" OR (r."status" = 'RELEASED' AND m."balance" > 0)
       ORDER BY r."createdAt" DESC LIMIT 200`;
   }
 }

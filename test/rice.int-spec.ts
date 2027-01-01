@@ -126,8 +126,8 @@ describeDb('e-Rice Analyzer (real database)', () => {
   });
 
   it('is never usable as a laboratory certificate', async () => {
-    const u = await makeUser(prisma, 'FARMER'), before = await Promise.all([prisma.lotCertificate.count(), prisma.testingReport.count()]), s = await scan(u.id);
-    expect(await Promise.all([prisma.lotCertificate.count(), prisma.testingReport.count()])).toEqual(before);
+    const u = await makeUser(prisma, 'FARMER'), s = await scan(u.id); // this user's records only: other test files issue certificates at the same time
+    expect(await Promise.all([prisma.lotCertificate.count({ where: { receipt: { ownerId: u.id } } }), prisma.testingReport.count({ where: { request: { requesterId: u.id } } }), prisma.testingRequest.count({ where: { requesterId: u.id } })])).toEqual([0, 0, 0]);
     const certs = new LotCertificatesService(prisma as any, buildServices(prisma).notifications, storage, buildServices(prisma).stock, {} as any);
     await expect(certs.document({ id: u.id, role: 'FARMER' } as any, s.id)).rejects.toThrow(/not found/i);
   });

@@ -14,6 +14,8 @@ import { AuctionBiddingService } from '../src/auctions/auction-bidding.service';
 import { AuctionDepositsService } from '../src/auctions/auction-deposits.service';
 import { AuctionClosingService } from '../src/auctions/auction-closing.service';
 import { QualityCasesService } from '../src/auctions/quality-cases.service';
+import { StockService } from '../src/stock/stock.service';
+import { ServicesSummaryService } from '../src/stats/services-summary.service';
 import { AuctionJobsService } from '../src/auctions/auction-jobs.service';
 import { buildServices, connect, describeDb, makeUser, makeWarehouse, uniq } from './helpers/integration';
 
@@ -353,6 +355,35 @@ describeDb('eAuction (real database)', () => {
     expect((await auctions.detail(c.id)).status).toBe('CANCELLED');
     expect(await held(c.receiptId)).toBe(0);
     await expect(bidding.place(as(buyer), c.id, { price: 200000 })).rejects.toThrow(/has closed/);
+  });
+
+  it('warns the owner, the warehouse and the winner once when storage of auctioned goods is ending', async () => {
+    const soon = (receiptId: string, days: number) => prisma.warehouseReceipt.update({ where: { id: receiptId }, data: { expiryDate: new Date(Date.now() + days * DAY) } });
+    const told = (userId: string, text: string) => prisma.notification.count({ where: { userId, title: 'Storage period ending', body: { contains: text } } });
+    const w = await awarded(); const other = await liveAuction();
+    const [r, o] = await Promise.all([w, other].map((x) => prisma.warehouseReceipt.findUniqueOrThrow({ where: { id: x.receiptId } })));
+    await soon(w.receiptId, 5); await soon(other.receiptId, 40);
+    await jobs.storageEnding(); await jobs.storageEnding();
+    const award = await prisma.auctionAward.findUniqueOrThrow({ where: { id: w.awardId } });
+    expect([await told(seller.id, r.receiptNumber), await told(operator.id, r.receiptNumber), await told(buyer.id, award.awardNumber!)]).toEqual([1, 1, 1]);
+    expect(await told(seller.id, o.receiptNumber)).toBe(0); // 40 days left
+    expect(await held(w.receiptId)).toBe(10);               // a warning changes nothing
+  });
+
+  it('the administrator summary counts what waits for AgriConnect', async () => {
+    const lot = await certified(); const w = await awarded();
+    const a = await auctions.create(as(seller), terms({ receiptId: lot.receiptId, certificateId: lot.certificateId }));
+    await auctions.submit(as(seller), a.id);
+    await closing.reportProblem(as(buyer), w.awardId, 'The seller does not answer');
+    // One fixed snapshot, because other test files create auctions at the same time.
+    await prisma.$transaction(async (tx) => {
+      const after = await new ServicesSummaryService(tx as any, new StockService(tx as any)).summary();
+      const review = await tx.auction.findMany({ where: { status: 'SUBMITTED' }, select: { id: true } });
+      const problems = await tx.$queryRaw<{ id: string }[]>`SELECT w.id FROM auction_awards w JOIN orders o ON o.id = w."orderId" WHERE w.status = 'CONFIRMED' AND w."problemAt" IS NOT NULL AND o.status NOT IN ('COMPLETED', 'CANCELLED')`;
+      expect(review.map((x) => x.id)).toContain(a.id); expect(after.waiting.auctionsToReview).toBe(review.length);
+      expect(problems.map((x) => x.id)).toContain(w.awardId); expect(after.waiting.awardProblems).toBe(problems.length);
+      expect(JSON.stringify(after)).not.toMatch(/name|phone|price/i); // counts only
+    }, { isolationLevel: 'RepeatableRead', timeout: 20000 });
   });
 
   it('the same goods can be in one place only: auction, listing, second auction or gate-out', async () => {

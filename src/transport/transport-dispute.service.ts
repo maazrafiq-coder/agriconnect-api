@@ -44,7 +44,7 @@ export class TransportDisputeService {
   private dest(party: Party, requestId: string) {
     return party === 'REQUESTER'
       ? destination('/buyer', { tab: 'transport', entityType: 'transport', entityId: requestId })
-      : destination('/transport-portal', { entityType: 'transport', entityId: requestId });
+      : destination('/transport-portal', { tab: 'shipments', entityType: 'transport', entityId: requestId });
   }
   private async tell(userId: string | null | undefined, party: Party, requestId: string, title: string, body: string) {
     if (userId) await this.notifications.notify({ userId, type: NotificationType.TRANSPORT_UPDATE, title, body, data: this.dest(party, requestId) });

@@ -118,7 +118,7 @@ export class TransportLifecycleService {
   private dest(party: Party, requestId: string) {
     return party === 'REQUESTER'
       ? destination('/buyer', { tab: 'transport', entityType: 'transport', entityId: requestId })
-      : destination('/transport-portal', { entityType: 'transport', entityId: requestId });
+      : destination('/transport-portal', { tab: 'shipments', entityType: 'transport', entityId: requestId });
   }
 
   private async notifyParty(userId: string | null | undefined, party: Party, requestId: string, title: string, body: string) {

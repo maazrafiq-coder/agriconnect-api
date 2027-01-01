@@ -64,6 +64,7 @@ describe('WarehouseService — documents (invoice / GRN / gate-out pass)', () =>
         findUnique: jest.fn(),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'pass-1', passSeq: 3, status: 'PENDING', ...data })),
         // Decisions are guarded updates followed by a re-read inside one transaction.
+        count: jest.fn().mockResolvedValue(1),
         updateMany: jest.fn().mockImplementation(({ data }) => { prisma.gateOutPass.__decided = { id: 'pass-1', ...data }; return Promise.resolve({ count: 1 }); }),
         findUniqueOrThrow: jest.fn().mockImplementation(() => Promise.resolve(prisma.gateOutPass.__decided)),
         findMany: jest.fn(),
