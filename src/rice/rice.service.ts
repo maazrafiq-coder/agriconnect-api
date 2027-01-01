@@ -3,7 +3,7 @@
 import { BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { NotificationType, Prisma, RiceScan } from '@prisma/client';
-import { fromBuffer } from 'file-type';
+import { detectUploadMime } from '../common/utils/file-signature.util';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { StorageService } from '../common/storage/storage.service';
@@ -41,7 +41,7 @@ export class RiceService {
     const cfg = await this.config.requireOpen();
     if (!file?.buffer?.length) throw new BadRequestException('Attach a photo of the rice.');
     if (file.buffer.length > MAX_IMAGE_BYTES) throw new BadRequestException('The photo is too large. It must be 3.5 MB or smaller.');
-    if ((await fromBuffer(file.buffer))?.mime !== 'image/jpeg') throw new BadRequestException('Only JPG photos can be analysed.');
+    if (detectUploadMime(file.buffer) !== 'image/jpeg') throw new BadRequestException('Only JPG photos can be analysed.');
     const measurement = readMeasurement(dto.measurement);
     const image = stripJpeg(file.buffer), id = randomUUID(), imageKey = `rice-scans/${id}.jpg`;
     await this.storage.putObject(imageKey, image, 'image/jpeg');
