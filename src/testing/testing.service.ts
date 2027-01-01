@@ -666,7 +666,7 @@ export class TransportService {
       type: NotificationType.TRANSPORT_UPDATE,
       title: 'New transport request — quote needed',
       body: `${request.pickupCity} → ${request.deliveryCity}. Open your portal to send a price.`,
-      data: destination('/transport-portal', { entityType: 'transport', entityId: request.id }),
+      data: destination('/transport-portal', { tab: 'shipments', entityType: 'transport', entityId: request.id }),
     });
   }
 

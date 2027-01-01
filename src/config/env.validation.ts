@@ -79,4 +79,9 @@ export const envValidationSchema = Joi.object({
   // host — check the bucket's connection details). Leave unset to talk
   // to real AWS S3 instead (e.g. if migrating off Railway later).
   AWS_S3_ENDPOINT: Joi.string().uri().allow('').optional(),
+
+  // ── e-Rice Analyzer (M4) ──
+  // Without a key the analyzer cannot be turned on. The key stays on the server.
+  ANTHROPIC_API_KEY: Joi.string().allow('').optional(),
+  RICE_ANALYZER_MODEL: Joi.string().allow('').optional(),
 });

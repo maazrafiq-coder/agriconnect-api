@@ -8,7 +8,7 @@ import {
 } from './warehouse.service';
 import { InvoiceReasonDto, SubmitTransportPaymentDto } from '../transport/transport-invoice.service';
 import { JwtAuthGuard } from '../common/guards/jwt-auth.guard';
-import { RequireApproved } from '../common/guards/approved-user.guard';
+import { ApprovedUserGuard, RequireApproved } from '../common/guards/approved-user.guard';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { Roles } from '../common/decorators/roles.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
@@ -236,8 +236,9 @@ export class WarehouseController {
     @CurrentUser('id') userId: string,
     @Body('quantityTons') quantityTons?: number,
     @Body('requestNote') requestNote?: string,
+    @Body('auctionAwardId') auctionAwardId?: string,
   ) {
-    return this.warehouseService.requestGateOut(userId, bookingId, quantityTons, requestNote);
+    return this.warehouseService.requestGateOut(userId, bookingId, quantityTons, requestNote, auctionAwardId);
   }
 
   // GET /warehouse/gate-out/my — depositor's own gate-out requests (must precede :id)
@@ -252,6 +253,14 @@ export class WarehouseController {
   @UseGuards(JwtAuthGuard)
   getOperatorGateOutPasses(@CurrentUser('id') userId: string) {
     return this.warehouseService.getOperatorGateOutPasses(userId);
+  }
+
+  // GET /warehouse/gate-out/auction-awards — goods sold by auction that still wait in the operator's warehouses
+  @Get('gate-out/auction-awards')
+  @UseGuards(ApprovedUserGuard, RolesGuard)
+  @Roles('WAREHOUSE')
+  getAuctionReleases(@CurrentUser('id') userId: string) {
+    return this.warehouseService.getAuctionReleases(userId);
   }
 
   // GET /warehouse/gate-out/:id — gate-out request/pass detail

@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { join } from 'path';
 
@@ -12,6 +13,12 @@ import { UsersModule } from './users/users.module';
 import { ProductsModule } from './products/products.module';
 import { OffersModule } from './offers/offers.module';
 import { SettingsModule } from './settings/settings.module';
+import { StockModule } from './stock/stock.module';
+import { InstitutionsModule } from './institutions/institutions.module';
+import { LoansModule } from './loans/loans.module';
+import { AuctionsModule } from './auctions/auctions.module';
+import { InsuranceModule } from './insurance/insurance.module';
+import { RiceModule } from './rice/rice.module';
 import { WarehouseModule } from './warehouse/warehouse.module';
 import { TestingModule } from './testing/testing.module';
 import { PaymentsModule } from './payments/payments.module';
@@ -50,6 +57,9 @@ import { envValidationSchema } from './config/env.validation';
       serveRoot: '/uploads',
     }),
 
+    // Runs the @Cron jobs (loan reminders). Safe with several servers: each reminder is claimed in the database first.
+    ScheduleModule.forRoot(),
+
     // Core modules
     PrismaModule,
     StorageModule,
@@ -58,6 +68,12 @@ import { envValidationSchema } from './config/env.validation';
     ProductsModule,
     OffersModule,
     SettingsModule,
+    StockModule,
+    InstitutionsModule,
+    LoansModule,
+    AuctionsModule,
+    InsuranceModule,
+    RiceModule,
     WarehouseModule,
     TestingModule,
     PaymentsModule,

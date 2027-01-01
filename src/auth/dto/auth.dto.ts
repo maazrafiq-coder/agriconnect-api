@@ -7,6 +7,8 @@ import { UserRole } from '@prisma/client';
 export const PUBLIC_REGISTRATION_ROLES: UserRole[] = [
   UserRole.FARMER, UserRole.TRADER, UserRole.MILLER, UserRole.EXPORTER,
   UserRole.BUYER, UserRole.TRANSPORTER, UserRole.WAREHOUSE, UserRole.TESTING_AGENCY,
+  // Bank and insurer staff sign up themselves. Before they can do anything, AgriConnect must approve both the person and the institution.
+  UserRole.BANK, UserRole.INSURANCE,
 ];
 
 export class RegisterDto {

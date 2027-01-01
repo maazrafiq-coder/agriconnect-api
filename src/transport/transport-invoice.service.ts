@@ -42,7 +42,7 @@ export class TransportInvoiceService {
   }
 
   private toRequester(requestId: string) { return destination('/buyer', { tab: 'transport', entityType: 'transport', entityId: requestId }); }
-  private toProvider(requestId: string) { return destination('/transport-portal', { entityType: 'transport', entityId: requestId }); }
+  private toProvider(requestId: string) { return destination('/transport-portal', { tab: 'shipments', entityType: 'transport', entityId: requestId }); }
 
   // ─── ISSUE ────────────────────────────────────────────────────────────────
   async issue(providerId: string, requestId: string, opts: { replacesId?: string } = {}) {

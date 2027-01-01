@@ -25,7 +25,7 @@ export class PaymentProofService {
   private async invoice(kind: Kind, id: string): Promise<Invoice | null> {
     if (kind === 'transport') {
       const i = await this.prisma.transportInvoice.findUnique({ where: { id } });
-      return i && { number: i.invoiceNumber, payerId: i.requesterId, payeeId: i.providerId, status: i.status, link: destination('/transport-portal', { entityType: 'transport', entityId: i.requestId }) };
+      return i && { number: i.invoiceNumber, payerId: i.requesterId, payeeId: i.providerId, status: i.status, link: destination('/transport-portal', { tab: 'shipments', entityType: 'transport', entityId: i.requestId }) };
     }
     if (kind === 'lab') {
       const i = await this.prisma.labInvoice.findUnique({ where: { id } });

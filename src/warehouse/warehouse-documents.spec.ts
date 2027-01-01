@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
@@ -61,11 +63,15 @@ describe('WarehouseService — documents (invoice / GRN / gate-out pass)', () =>
         findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(),
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'pass-1', passSeq: 3, status: 'PENDING', ...data })),
-        update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'pass-1', ...data })),
+        // Decisions are guarded updates followed by a re-read inside one transaction.
+        count: jest.fn().mockResolvedValue(1),
+        updateMany: jest.fn().mockImplementation(({ data }) => { prisma.gateOutPass.__decided = { id: 'pass-1', ...data }; return Promise.resolve({ count: 1 }); }),
+        findUniqueOrThrow: jest.fn().mockImplementation(() => Promise.resolve(prisma.gateOutPass.__decided)),
         findMany: jest.fn(),
       },
-      // No receipt/lien by default → gate-out isn't blocked. Lien tests override.
-      warehouseReceipt: { findUnique: jest.fn().mockResolvedValue(null) },
+      // No lien by default → gate-out isn't blocked. Lien tests override.
+      warehouseReceipt: { findUnique: jest.fn().mockResolvedValue({ id: 'r-1', lien: null }) },
+      stockHold: { findFirst: jest.fn().mockResolvedValue({ id: 'hold-1' }) },
       goodsReceiptNote: {
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'grn-1', grnSeq: 2, receivedAt: new Date('2026-02-01'), ...data })),
         update: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'grn-1', ...data })),
@@ -77,7 +83,7 @@ describe('WarehouseService — documents (invoice / GRN / gate-out pass)', () =>
       deleteObject: jest.fn(),
     };
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StorageService, useValue: storage }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() }, { provide: StorageService, useValue: storage }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
     service = moduleRef.get(WarehouseService);
   });
@@ -175,7 +181,7 @@ describe('WarehouseService — documents (invoice / GRN / gate-out pass)', () =>
       await expect(service.requestGateOut('operator-1', 'booking-1')).rejects.toThrow(BadRequestException);
     });
 
-    it('creates a PENDING request defaulting to the full booked quantity', async () => {
+    it('creates a PENDING request defaulting to all the stock that is free', async () => {
       const result = await service.requestGateOut('operator-1', 'booking-1');
       expect(result.quantityTons).toBe(50);
       expect(result.status ?? 'PENDING').toBe('PENDING');

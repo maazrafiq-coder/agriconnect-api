@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { ProductsService } from './products.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { splitStageFilter, stageFromText, stagesMatchingSearch } from './stage.util';
@@ -38,7 +40,7 @@ describe('ProductsService stage filter and search (Milestone 7)', () => {
     const mod = await Test.createTestingModule({
       providers: [
         ProductsService,
-        { provide: PrismaService, useValue: prisma },
+        { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() },
         { provide: StorageService, useValue: { isBucketKey: () => false, getPresignedUrl: jest.fn() } },
         { provide: NotificationsService, useValue: { notify: jest.fn(), notifyMany: jest.fn() } },
       ],

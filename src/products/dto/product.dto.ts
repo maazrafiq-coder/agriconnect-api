@@ -1,8 +1,7 @@
 // ─── DTOs ─────────────────────────────────────────────────────────────────────
 import {
   IsString, IsNumber, IsOptional, IsEnum, IsBoolean,
-  IsDateString, IsArray, Min, Max, ValidateNested, IsObject,
-} from 'class-validator';
+  IsDateString, IsArray, Min, Max, ValidateNested, IsObject, IsUUID } from 'class-validator';
 import { Type } from 'class-transformer';
 import { RiceStage } from '@prisma/client';
 
@@ -96,6 +95,11 @@ export class CreateProductDto {
   // Stage of a non-rice crop; must be one of the crop catalogue's stages for this category.
   @IsOptional() @IsString()
   stageName?: string;
+
+  // The seller's own warehouse receipt, when the goods are stored in an AgriConnect warehouse.
+  // The server checks that they are free and not pledged to a bank.
+  @IsOptional() @IsUUID()
+  receiptId?: string;
 }
 
 export class UpdateProductDto {

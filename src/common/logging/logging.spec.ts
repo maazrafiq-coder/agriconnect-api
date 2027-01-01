@@ -47,7 +47,7 @@ describe('logging', () => {
 
   it('accepts a well-formed inbound id and rejects a malformed one', () => {
     expect(run({ 'x-request-id': 'abc12345-trace' }).req.id).toBe('abc12345-trace');
-    expect(run({ 'x-request-id': 'bad id\nX: y' }).req.id).not.toContain('bad');
+    expect(run({ 'x-request-id': 'bad id\nX: y' }).req.id).toMatch(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/); // replaced by a fresh id
   });
 
   it('access log has the request id and never the query string', () => {

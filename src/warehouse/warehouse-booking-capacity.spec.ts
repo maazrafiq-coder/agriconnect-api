@@ -2,6 +2,8 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
 import { StorageService } from '../common/storage/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
@@ -32,10 +34,10 @@ describe('WarehouseService.bookStorage capacity', () => {
     const moduleRef = await Test.createTestingModule({
       providers: [
         WarehouseService,
-        { provide: PrismaService, useValue: prisma },
+        { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stockStub() },
         { provide: StorageService, useValue: {} },
         { provide: NotificationsService, useValue: { notify: jest.fn().mockResolvedValue(undefined) } },
-        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
+        { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } },
       ],
     }).compile();
     service = moduleRef.get(WarehouseService);

@@ -196,6 +196,8 @@ model CropMetric {
 
   crop   Crop          @relation(fields: [cropId], references: [id], onDelete: Cascade)
   metric QualityMetric @relation(fields: [metricId], references: [id], onDelete: Cascade)
+  auctionRequired Boolean @default(false) // M2: a lot certificate must include this measurement
+
 
   @@unique([cropId, metricId])
   @@map("crop_metrics")
@@ -424,6 +426,9 @@ enum NotificationType {
   WAREHOUSE_UPDATE
   KYC_UPDATE
   LOAN_UPDATE
+  AUCTION_UPDATE
+  INSURANCE_UPDATE
+  ANALYSIS_UPDATE
   SYSTEM
 }
 
@@ -573,6 +578,11 @@ model User {
   bookingMessages   BookingMessage[]
   offerMessages     OfferMessage[]
 
+  // ── eLoan (M1) ───────────────────────────────────────────────────────────
+  institutionMembership InstitutionMember?
+  loanApplications      LoanApplication[]
+  loans                 Loan[]
+
   // ── Testing / transport as requester ─────────────────────────────────────
   testingRequests   TestingRequest[]  @relation("TestingRequester")
   transportRequests TransportRequest[] @relation("TransportRequester")
@@ -588,6 +598,14 @@ model User {
   notifications     Notification[]
   notificationPrefs NotificationPreference[]
   transactions      Transaction[]
+  auctionsCreated      Auction[]            @relation("AuctionCreator")
+  auctionParticipation AuctionParticipant[]
+  farmPlots            FarmPlot[]
+  insuranceRequests    InsuranceQuoteRequest[]
+  insurancePolicies    InsurancePolicy[]
+  insuranceClaims      InsuranceClaim[]
+  riceScans            RiceScan[]
+
 
   @@index([role])
   @@index([kycStatus])
@@ -706,6 +724,8 @@ model Product {
   // Follow-up to M7: stage of a non-rice crop, chosen from the crop catalogue
   // (CropStage.name). Rice listings keep their stage in riceDetails.stage.
   stageName        String?
+  // Set when the seller lists goods held under a warehouse receipt, so pledged stock cannot be sold.
+  receiptId        String?
   status           ProductStatus   @default(DRAFT)
   rejectionNote    String?         // set by admin when status = REJECTED
   viewCount        Int             @default(0)
@@ -718,7 +738,11 @@ model Product {
   certDocuments    ProductDocument[]
   offers           Offer[]
   savedBy          SavedProduct[]
+  receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
   ratings          Rating[]
+  auctionId        String?         // M2: created by this auction for its order; never on the marketplace
+  riceScanLinks    RiceScanLink[]
+
 
   @@index([sellerId])
   @@index([category])
@@ -728,6 +752,7 @@ model Product {
   @@map("products")
   @@index([sellerId, status])
   @@index([stageName])
+  @@index([receiptId])
 }
 
 model RiceProductDetail {
@@ -930,6 +955,8 @@ model Order {
   ratings            Rating[]
   // NOTE: transactions are linked via plain referenceId string — no FK here
   // because Transaction.referenceId is polymorphic (orders, bookings, etc.)
+  auctionAward       AuctionAward?
+
 
   @@index([sellerId])
   @@index([buyerId])
@@ -1070,6 +1097,9 @@ model WarehouseProfile {
   // this warehouse accepts but has no entry for here just falls back to
   // pricePerTonMonth (see resolveRatePerTonMonth() in warehouse.service.ts).
   ratesByCommodity    Json?
+  // eLoan: accreditation under the electronic warehouse receipt system, recorded by an admin.
+  accreditationNumber    String?
+  accreditationExpiresAt DateTime?
   // Rate for the booking-time "include insurance" option (per ton per
   // month, same unit as pricePerTonMonth). Null/unset means the operator
   // hasn't priced insurance yet, so bookStorage() refuses
@@ -1103,6 +1133,7 @@ model WarehouseProfile {
   invoices            WarehouseInvoice[]
   goodsReceiptNotes   GoodsReceiptNote[]
   gateOutPasses       GateOutPass[]
+  loanPledges         LoanPledge[]
 
   @@index([province])
   @@index([type])
@@ -1211,6 +1242,8 @@ model WarehouseReceipt {
   marketValue    Decimal       @db.Decimal(16, 2)
   status         ReceiptStatus @default(ACTIVE)
   pdfUrl         String?
+  // Number of the electronic warehouse receipt (EWR) issued outside AgriConnect, when there is one.
+  externalEwrNumber String?
   createdAt      DateTime      @default(now())
   updatedAt      DateTime      @updatedAt
 
@@ -1219,6 +1252,16 @@ model WarehouseReceipt {
   owner          User             @relation(fields: [ownerId], references: [id])
   lien           BankLien?
   insurance      StorageInsurance?
+  holds          StockHold[]
+  movements      StockMovement[]
+  loanApplications LoanApplication[]
+  loanPledges    LoanPledge[]
+  listings       Product[]
+  certificates   LotCertificate[]
+  auctions       Auction[]
+  testingRequests TestingRequest[]
+  insuranceRequests InsuranceQuoteRequest[]
+  insurancePolicies InsurancePolicy[]
 
   @@index([ownerId])
   @@index([status])
@@ -1373,6 +1416,8 @@ model GateOutPass {
   booking       StorageBooking   @relation(fields: [bookingId], references: [id])
   warehouse     WarehouseProfile @relation(fields: [warehouseId], references: [id])
   depositor     User             @relation(fields: [depositorId], references: [id])
+  auctionAwardId String?       // M2: these goods leave for this auction award
+
 
   @@index([bookingId])
   @@index([warehouseId])
@@ -1408,6 +1453,8 @@ model TestingAgencyProfile {
   requests        TestingRequest[]
   // Milestone 6A: configured crop/metric services
   testServices    LabTestService[]
+  certificates    LotCertificate[]
+
 
   @@map("testing_agency_profiles")
 }
@@ -1480,6 +1527,11 @@ model TestingRequest {
   invoices           LabInvoice[]
   sampleTransporter  TransportProfile?    @relation("SampleTransporter", fields: [sampleTransporterId], references: [userId])
   transportRequests  TransportRequest[]
+  // M2: the warehouse lot to certify (the requester's own receipt)
+  receiptId          String?
+  receipt            WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  certificates       LotCertificate[]
+
 
   @@index([sellerId, status])
   @@unique([requesterId, clientRequestId])
@@ -1728,6 +1780,8 @@ model TransportRequest {
   quoteRounds      TransportQuoteRound[]
   invoices         TransportInvoice[]
   disputes         TransportDispute[]
+  insuranceRequests InsuranceQuoteRequest[]
+  insurancePolicies InsurancePolicy[]
 
   // FIX 2: requester is a plain User; provider is a TransportProfile
   requester        User             @relation("TransportRequester", fields: [requesterId], references: [id])
@@ -2134,4 +2188,1503 @@ model CmsRevision {
   @@unique([pageId, version])
   @@index([pageId, status])
   @@map("cms_revisions")
+}
+
+// ─── STOCK LEDGER (M1) ────────────────────────────────────────────────────────
+// available = sum(movements) - active holds. Always read and written with the receipt row locked
+// (see src/stock/stock.service.ts). Movements are append-only (database trigger).
+enum StockHoldKind {
+  LOAN_PLEDGE
+  GATE_OUT
+  AUCTION
+}
+
+enum StockHoldStatus {
+  ACTIVE
+  RELEASED // goods are free again
+  CONSUMED // goods left the warehouse
+}
+
+enum StockMovementKind {
+  RECEIVED
+  RELEASED
+  ADJUSTMENT
+}
+
+model StockHold {
+  id            String          @id @default(uuid())
+  receiptId     String
+  kind          StockHoldKind
+  quantityTons  Decimal         @db.Decimal(14, 3)
+  status        StockHoldStatus @default(ACTIVE)
+  referenceType String // "loan_application" | "gate_out"
+  referenceId   String
+  createdById   String?
+  createdAt     DateTime        @default(now())
+  closedAt      DateTime?
+  closedById    String?
+
+  receipt WarehouseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@index([receiptId, status])
+  @@index([referenceType, referenceId])
+  @@map("stock_holds")
+}
+
+model StockMovement {
+  id            String            @id @default(uuid())
+  receiptId     String
+  kind          StockMovementKind
+  quantityTons  Decimal           @db.Decimal(14, 3) // signed: + in, - out
+  referenceType String
+  referenceId   String
+  note          String?
+  createdById   String?
+  createdAt     DateTime          @default(now())
+
+  receipt WarehouseReceipt @relation(fields: [receiptId], references: [id])
+
+  @@unique([kind, referenceType, referenceId])
+  @@index([receiptId, createdAt])
+  @@map("stock_movements")
+}
+
+// ─── INSTITUTIONS (M1) ────────────────────────────────────────────────────────
+// Banks now, insurers in M3. A person needs an approved account AND an approved institution.
+enum InstitutionType {
+  BANK
+  INSURER
+}
+
+enum InstitutionStatus {
+  DRAFT
+  SUBMITTED
+  INFO_REQUESTED
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum InstitutionMemberRole {
+  MANAGER // institution details, staff and products; may also approve
+  APPROVER // decisions, disbursement and settlement confirmation
+  PREPARER // review, requests for information, prepares records for an approver
+}
+
+enum InstitutionDocumentStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+model Institution {
+  id                 String            @id @default(uuid())
+  type               InstitutionType
+  name               String
+  licenceNumber      String
+  licenceAuthority   String
+  licenceExpiresAt   DateTime
+  registrationNumber String?
+  address            String
+  city               String
+  contactName        String
+  contactEmail       String
+  contactPhone       String
+  offersConventional Boolean           @default(false)
+  offersIslamic      Boolean           @default(false)
+  status             InstitutionStatus @default(DRAFT)
+  statusNote         String?
+  submittedAt        DateTime?
+  decidedAt          DateTime?
+  decidedById        String?
+  createdById        String
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  members          InstitutionMember[]
+  documents        InstitutionDocument[]
+  loanProducts     LoanProduct[]
+  loanApplications LoanApplication[]
+  loans            Loan[]
+  insuranceProducts InsuranceProduct[]
+  insuranceQuotes   InsuranceQuote[]
+  insurancePolicies InsurancePolicy[]
+  insuranceClaims   InsuranceClaim[]
+
+  @@unique([type, licenceNumber])
+  @@index([type, status])
+  @@map("institutions")
+}
+
+model InstitutionMember {
+  id            String                @id @default(uuid())
+  institutionId String
+  userId        String                @unique // one institution per person
+  memberRole    InstitutionMemberRole
+  isActive      Boolean               @default(true)
+  addedById     String
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+  user        User        @relation(fields: [userId], references: [id])
+
+  @@index([institutionId])
+  @@map("institution_members")
+}
+
+model InstitutionDocument {
+  id            String                    @id @default(uuid())
+  institutionId String
+  docType       String
+  fileName      String
+  s3Key         String
+  mimeType      String
+  sizeBytes     Int
+  expiresAt     DateTime?
+  status        InstitutionDocumentStatus @default(PENDING)
+  reviewNote    String?
+  reviewedById  String?
+  reviewedAt    DateTime?
+  uploadedById  String
+  createdAt     DateTime                  @default(now())
+  removedAt     DateTime?
+
+  institution Institution @relation(fields: [institutionId], references: [id])
+
+  @@index([institutionId])
+  @@map("institution_documents")
+}
+
+// ─── ELOAN (M1) ───────────────────────────────────────────────────────────────
+// AgriConnect records what the bank and borrower do outside the platform; it never holds or moves money.
+enum FinancingStructure {
+  CONVENTIONAL
+  ISLAMIC
+}
+
+enum LoanProductStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  WITHDRAWN
+}
+
+enum RepaymentType {
+  BULLET
+  INSTALMENTS
+  CUSTOM
+}
+
+enum LoanApplicationStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  INFO_REQUESTED
+  APPROVED
+  ACCEPTED // borrower accepted the agreement; the Loan row carries on from here
+  REJECTED
+  WITHDRAWN
+  EXPIRED
+  CANCELLED
+}
+
+enum LoanStatus {
+  AWAITING_DISBURSEMENT
+  DISBURSEMENT_PREPARED // entered by one bank user, waiting for another to confirm
+  ACTIVE
+  DEFAULTED
+  SETTLED
+  CANCELLED
+}
+
+enum LoanDocumentKind {
+  BORROWER_DOCUMENT
+  SANCTION_LETTER
+  AGREEMENT
+  PAYMENT_PROOF
+  OTHER
+}
+
+enum LoanPaymentStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+  REVERSED
+}
+
+enum LoanComponent {
+  PRINCIPAL
+  MARKUP
+  CHARGES
+}
+
+enum LoanEntryType {
+  DISBURSEMENT
+  SCHEDULED_MARKUP
+  CHARGE
+  PAYMENT
+  WAIVER
+  REVERSAL
+}
+
+enum LoanPledgeStatus {
+  HELD // held when the application was submitted
+  PLEDGED // the warehouse confirmed it holds the goods for the bank
+  RELEASED
+}
+
+enum LoanStockReleaseStatus {
+  INSTRUCTED
+  ACKNOWLEDGED
+}
+
+enum LoanDisputeStatus {
+  OPEN
+  RESOLVED
+}
+
+model LoanProduct {
+  id                          String             @id @default(uuid())
+  institutionId               String
+  name                        String
+  description                 String?
+  structure                   FinancingStructure
+  islamicMode                 String? // e.g. the mode approved by the bank's Shariah board
+  status                      LoanProductStatus  @default(DRAFT)
+  version                     Int                @default(1)
+  eligibleRoles               String[]
+  eligibleCommodities         String[] // normalised (trimmed, lower-case)
+  minAmount                   Decimal            @db.Decimal(16, 2)
+  maxAmount                   Decimal            @db.Decimal(16, 2)
+  financingPct                Decimal            @db.Decimal(5, 2)
+  minTenureMonths             Int
+  maxTenureMonths             Int
+  annualRatePct               Decimal            @db.Decimal(7, 4)
+  repaymentType               RepaymentType
+  instalmentEveryMonths       Int?
+  processingFeePct            Decimal            @default(0) @db.Decimal(5, 2)
+  processingFeeFixed          Decimal            @default(0) @db.Decimal(14, 2)
+  otherCharges                Json? // [{ label, amount }]
+  eligibilityCriteria         String?
+  requiredDocuments           String[]
+  earlySettlementTerms        String?
+  lateChargeTerms             String?
+  insuranceRequired           Boolean            @default(false)
+  insuranceTerms              String?
+  requiresVerifiedWarehouse   Boolean            @default(true)
+  requiresAccreditedWarehouse Boolean            @default(false)
+  requiresEwr                 Boolean            @default(false)
+  maxPriceAgeDays             Int?
+  createdById                 String
+  publishedAt                 DateTime?
+  createdAt                   DateTime           @default(now())
+  updatedAt                   DateTime           @updatedAt
+
+  institution  Institution       @relation(fields: [institutionId], references: [id])
+  applications LoanApplication[]
+
+  @@index([institutionId, status])
+  @@index([status])
+  @@map("loan_products")
+}
+
+model LoanApplication {
+  id                    String                @id @default(uuid())
+  applicationSeq        Int                   @unique @default(autoincrement())
+  applicationNumber     String                @unique
+  borrowerId            String
+  institutionId         String
+  productId             String
+  productVersion        Int
+  productSnapshot       Json
+  receiptId             String
+  status                LoanApplicationStatus @default(DRAFT)
+  clientRequestId       String?
+  // Assessment, recalculated by the server when the application is submitted.
+  collateralTons        Decimal               @db.Decimal(14, 3)
+  assessedPricePerTon   Decimal               @db.Decimal(14, 2)
+  assessedPriceDate     DateTime
+  assessedValue         Decimal               @db.Decimal(16, 2)
+  eligibleAmount        Decimal               @db.Decimal(16, 2)
+  requestedAmount       Decimal               @db.Decimal(16, 2)
+  requestedTenureMonths Int
+  purpose               String
+  declarationAt         DateTime? // borrower: goods are not sold, listed or pledged elsewhere
+  kycConsentAt          DateTime? // borrower: this bank may see my KYC details
+  submittedAt           DateTime?
+  // Decision. approvedTerms is frozen by a database trigger.
+  bankPricePerTon       Decimal?              @db.Decimal(14, 2)
+  approvedAmount        Decimal?              @db.Decimal(16, 2)
+  approvedTenureMonths  Int?
+  approvedTerms         Json?
+  approvalValidUntil    DateTime?
+  decidedAt             DateTime?
+  decidedById           String?
+  decisionNote          String?
+  agreementDocumentId   String?
+  acceptedAt            DateTime?
+  closedAt              DateTime?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  borrower    User             @relation(fields: [borrowerId], references: [id])
+  institution Institution      @relation(fields: [institutionId], references: [id])
+  product     LoanProduct      @relation(fields: [productId], references: [id])
+  receipt     WarehouseReceipt @relation(fields: [receiptId], references: [id])
+  loan        Loan?
+  pledge      LoanPledge?
+  insurancePolicies InsurancePolicy[]
+  documents   LoanDocument[]
+  events      LoanEvent[]
+
+  @@unique([borrowerId, clientRequestId])
+  @@index([borrowerId, status])
+  @@index([institutionId, status])
+  @@index([receiptId])
+  @@map("loan_applications")
+}
+
+model LoanDocument {
+  id            String           @id @default(uuid())
+  applicationId String
+  paymentId     String?
+  kind          LoanDocumentKind
+  label         String
+  fileName      String
+  s3Key         String
+  mimeType      String
+  sizeBytes     Int
+  uploadedById  String
+  createdAt     DateTime         @default(now())
+  removedAt     DateTime?
+
+  application LoanApplication @relation(fields: [applicationId], references: [id])
+  payment     LoanPayment?    @relation(fields: [paymentId], references: [id])
+
+  @@index([applicationId])
+  @@index([paymentId])
+  @@map("loan_documents")
+}
+
+// Append-only history of one application and its loan (database trigger).
+model LoanEvent {
+  id            String   @id @default(uuid())
+  applicationId String
+  type          String
+  actorId       String? // null = the system (scheduled job)
+  actorParty    String // BORROWER | BANK | WAREHOUSE | ADMIN | SYSTEM
+  note          String?
+  data          Json?
+  createdAt     DateTime @default(now())
+
+  application LoanApplication @relation(fields: [applicationId], references: [id])
+
+  @@index([applicationId, createdAt])
+  @@map("loan_events")
+}
+
+model Loan {
+  id                        String     @id @default(uuid())
+  loanSeq                   Int        @unique @default(autoincrement())
+  loanNumber                String     @unique
+  applicationId             String     @unique
+  borrowerId                String
+  institutionId             String
+  principal                 Decimal    @db.Decimal(16, 2)
+  status                    LoanStatus @default(AWAITING_DISBURSEMENT)
+  // Disbursement: entered by one bank user, confirmed by another.
+  disbursementDate          DateTime?
+  disbursementReference     String?
+  disbursementMethod        String?
+  insuranceReference        String?
+  insuranceValidUntil       DateTime?
+  insurancePolicyId         String? // set when the cover was bought through eInsurance
+  disbursementPreparedById  String?
+  disbursementPreparedAt    DateTime?
+  disbursementConfirmedById String?
+  disbursementConfirmedAt   DateTime?
+  borrowerConfirmedAt       DateTime?
+  startDate                 DateTime?
+  maturityDate              DateTime?
+  defaultedAt               DateTime?
+  defaultReason             String?
+  // Settlement: same two-person rule.
+  settlementPreparedById    String?
+  settlementPreparedAt      DateTime?
+  settlementReference       String?
+  settlementConfirmedById   String?
+  settledAt                 DateTime?
+  settlementS3Key           String?
+  cancelledAt               DateTime?
+  createdAt                 DateTime   @default(now())
+  updatedAt                 DateTime   @updatedAt
+
+  insurancePolicy InsurancePolicy? @relation(fields: [insurancePolicyId], references: [id])
+  application LoanApplication    @relation(fields: [applicationId], references: [id])
+  borrower    User               @relation(fields: [borrowerId], references: [id])
+  institution Institution        @relation(fields: [institutionId], references: [id])
+  schedule    LoanScheduleItem[]
+  payments    LoanPayment[]
+  entries     LoanLedgerEntry[]
+  disputes    LoanDispute[]
+
+  @@index([borrowerId, status])
+  @@index([institutionId, status])
+  @@map("loans")
+}
+
+model LoanScheduleItem {
+  id        String   @id @default(uuid())
+  loanId    String
+  number    Int
+  dueDate   DateTime
+  principal Decimal  @db.Decimal(16, 2)
+  markup    Decimal  @db.Decimal(16, 2)
+  charges   Decimal  @default(0) @db.Decimal(16, 2)
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@unique([loanId, number])
+  @@index([dueDate])
+  @@map("loan_schedule_items")
+}
+
+model LoanPayment {
+  id              String            @id @default(uuid())
+  paymentSeq      Int               @unique @default(autoincrement())
+  paymentNumber   String            @unique
+  loanId          String
+  amount          Decimal           @db.Decimal(16, 2)
+  paidOn          DateTime
+  reference       String
+  note            String?
+  status          LoanPaymentStatus @default(REPORTED)
+  reportedById    String
+  reportedByBank  Boolean           @default(false)
+  clientRequestId String?
+  principalPart   Decimal?          @db.Decimal(16, 2)
+  markupPart      Decimal?          @db.Decimal(16, 2)
+  chargesPart     Decimal?          @db.Decimal(16, 2)
+  verifiedById    String?
+  verifiedAt      DateTime?
+  closedReason    String? // why it was rejected or reversed
+  closedById      String?
+  closedAt        DateTime?
+  createdAt       DateTime          @default(now())
+
+  loan      Loan           @relation(fields: [loanId], references: [id])
+  documents LoanDocument[]
+
+  @@unique([loanId, clientRequestId])
+  @@index([loanId, status])
+  @@map("loan_payments")
+}
+
+// Append-only (database trigger). Balance of a component = sum(amount): + owed, - paid or waived.
+model LoanLedgerEntry {
+  id          String        @id @default(uuid())
+  entrySeq    Int           @unique @default(autoincrement())
+  loanId      String
+  type        LoanEntryType
+  component   LoanComponent
+  amount      Decimal       @db.Decimal(16, 2)
+  description String
+  reference   String?
+  paymentId   String?
+  reversesId  String?       @unique
+  effectiveOn DateTime
+  createdById String
+  createdAt   DateTime      @default(now())
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@index([loanId, createdAt])
+  @@index([paymentId])
+  @@map("loan_ledger_entries")
+}
+
+model LoanPledge {
+  id               String           @id @default(uuid())
+  applicationId    String           @unique
+  receiptId        String
+  warehouseId      String
+  holdId           String // the StockHold that currently blocks the goods
+  quantityTons     Decimal          @db.Decimal(14, 3)
+  status           LoanPledgeStatus @default(HELD)
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+  releasedAt       DateTime?
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  application LoanApplication    @relation(fields: [applicationId], references: [id])
+  receipt     WarehouseReceipt   @relation(fields: [receiptId], references: [id])
+  warehouse   WarehouseProfile   @relation(fields: [warehouseId], references: [id])
+  events      LoanPledgeEvent[]
+  releases    LoanStockRelease[]
+
+  @@index([receiptId, status])
+  @@index([warehouseId, status])
+  @@map("loan_pledges")
+}
+
+// Append-only (database trigger).
+model LoanPledgeEvent {
+  id         String   @id @default(uuid())
+  pledgeId   String
+  type       String // CREATED | ACKNOWLEDGED | RELEASE_INSTRUCTED | PARTIALLY_RELEASED | RELEASED | CANCELLED
+  tonsBefore Decimal  @db.Decimal(14, 3)
+  tonsAfter  Decimal  @db.Decimal(14, 3)
+  actorId    String?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  pledge LoanPledge @relation(fields: [pledgeId], references: [id])
+
+  @@index([pledgeId, createdAt])
+  @@map("loan_pledge_events")
+}
+
+model LoanStockRelease {
+  id               String                 @id @default(uuid())
+  releaseSeq       Int                    @unique @default(autoincrement())
+  releaseNumber    String                 @unique
+  pledgeId         String
+  quantityTons     Decimal                @db.Decimal(14, 3)
+  isFinal          Boolean                @default(false)
+  status           LoanStockReleaseStatus @default(INSTRUCTED)
+  instructedById   String
+  instructedAt     DateTime               @default(now())
+  note             String?
+  acknowledgedById String?
+  acknowledgedAt   DateTime?
+
+  pledge LoanPledge @relation(fields: [pledgeId], references: [id])
+
+  @@index([pledgeId, status])
+  @@map("loan_stock_releases")
+}
+
+// Operational problems only (e.g. money not received). An admin records the outcome; bank terms never change here.
+model LoanDispute {
+  id           String            @id @default(uuid())
+  loanId       String
+  raisedById   String
+  subject      String
+  description  String
+  status       LoanDisputeStatus @default(OPEN)
+  resolution   String?
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime          @default(now())
+
+  loan Loan @relation(fields: [loanId], references: [id])
+
+  @@index([loanId])
+  @@index([status])
+  @@map("loan_disputes")
+}
+
+// One row per scheduled reminder already sent, so a repeated job never notifies twice.
+model ReminderLog {
+  key    String   @id
+  sentAt DateTime @default(now())
+
+  @@map("reminder_logs")
+}
+
+// ─── M2: LOT CERTIFICATES AND eAUCTION ───────────────────────────────────────
+enum LotCertificateStatus {
+  VALID
+  SUSPENDED
+  REVOKED
+}
+
+enum AuctionType {
+  SELLER
+  PROCUREMENT
+}
+
+enum AuctionStatus {
+  DRAFT
+  SUBMITTED
+  REJECTED
+  SCHEDULED
+  LIVE
+  CLOSED // procurement: waiting for the buyer to choose
+  AWARDED
+  PARTIALLY_AWARDED
+  UNSUCCESSFUL
+  CANCELLED
+}
+
+enum AuctionAwardStatus {
+  CONFIRMED
+  VOIDED
+}
+
+enum AuctionDepositStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+  REFUND_DUE
+  REFUNDED
+  FORFEIT_DUE
+  FORFEITED
+  ADJUSTED
+}
+
+enum QualityCaseStatus {
+  INSPECTION
+  DISCREPANCY
+  VERIFICATION
+  UNDER_REVIEW
+  WITHIN_TOLERANCE
+  RESOLVED
+  CANCELLED
+}
+
+enum QualityCaseDecision {
+  ACCEPT
+  ADJUST
+  VOID
+}
+
+// A laboratory's certificate for ONE warehouse receipt, copied from one report version. Never edited; only its status changes.
+model LotCertificate {
+  id               String               @id @default(uuid())
+  certificateSeq   Int                  @unique @default(autoincrement())
+  certificateNumber String?             @unique
+  receiptId        String
+  requestId        String
+  reportVersion    Int
+  labId            String // TestingAgencyProfile.userId
+  labName          String
+  labAccreditations String[]            @default([])
+  cropId           String
+  variety          String
+  stageName        String?
+  certifiedTons    Decimal              @db.Decimal(14, 3)
+  results          Json // [{metricId,name,unit,valueType,value,remark}]
+  sampledAt        DateTime
+  issuedAt         DateTime             @default(now())
+  validUntil       DateTime
+  status           LotCertificateStatus @default(VALID)
+  statusReason     String?
+  statusChangedAt  DateTime?
+  statusChangedById String?
+
+  receipt  WarehouseReceipt     @relation(fields: [receiptId], references: [id])
+  request  TestingRequest       @relation(fields: [requestId], references: [id])
+  lab      TestingAgencyProfile @relation(fields: [labId], references: [userId])
+  auctions Auction[]
+  bids     AuctionBid[]
+
+  @@unique([requestId, reportVersion])
+  @@index([receiptId, status])
+  @@index([labId])
+  @@map("lot_certificates")
+}
+
+model Auction {
+  id               String        @id @default(uuid())
+  auctionSeq       Int           @unique @default(autoincrement())
+  auctionNumber    String?       @unique
+  clientRequestId  String?
+  type             AuctionType
+  status           AuctionStatus @default(DRAFT)
+  creatorId        String
+  title            String
+  cropId           String
+  category         String
+  variety          String?
+  stageName        String?
+  unit             String
+  quantity         Decimal       @db.Decimal(14, 3)
+  quantityTons     Decimal       @db.Decimal(14, 3)
+  locationCity     String
+  locationProvince String
+  receiptId        String? // seller auctions
+  certificateId    String? // seller auctions
+  deliveryTerms    String?
+  deliveryBy       DateTime
+  transportBy      String // BUYER | SELLER
+  paymentTerms     Json
+  conditions       String?
+  openingPrice     Decimal       @db.Decimal(14, 2) // per unit; procurement: the most the buyer will pay
+  reservePrice     Decimal?      @db.Decimal(14, 2) // seller auctions; hidden from bidders
+  limitPrice       Decimal?      @db.Decimal(14, 2) // seller: highest bid accepted; procurement: lowest offer accepted
+  increment        Decimal       @db.Decimal(14, 2)
+  allowPartial     Boolean       @default(false)
+  minBidQuantity   Decimal?      @db.Decimal(14, 3)
+  startsAt         DateTime
+  closesAt         DateTime
+  scheduledCloseAt DateTime // closing time before any extension
+  extensionWindowSec Int         @default(0) // 0 = never extended
+  extensionSec     Int           @default(0)
+  maxExtensions    Int? // null = no limit
+  extensionCount   Int           @default(0)
+  tolerances       Json // [{metricId,name,unit,valueType,direction,limit}]
+  requirements     Json? // procurement: [{metricId,name,unit,min,max}]
+  inspectionDays   Int
+  participantDeposit Decimal?    @db.Decimal(14, 2)
+  creatorDeposit   Decimal?      @db.Decimal(14, 2)
+  rules            Json? // the published rules, copied when the auction is approved
+  bidSeq           Int           @default(0)
+  version          Int           @default(0) // changes with every visible change; drives live updates
+  submittedAt      DateTime?
+  reviewedAt       DateTime?
+  reviewedById     String?
+  reviewNote       String?
+  startedAt        DateTime?
+  closedAt         DateTime?
+  decideBy         DateTime? // procurement: offers bind sellers until then
+  outcomeNote      String?
+  cancelReason     String?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  creator      User                 @relation("AuctionCreator", fields: [creatorId], references: [id])
+  receipt      WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  certificate  LotCertificate?      @relation(fields: [certificateId], references: [id])
+  participants AuctionParticipant[]
+  bids         AuctionBid[]
+  events       AuctionEvent[]
+  awards       AuctionAward[]
+  deposits     AuctionDeposit[]
+  riceScanLinks RiceScanLink[]
+
+  @@unique([creatorId, clientRequestId])
+  @@index([status, startsAt])
+  @@index([status, closesAt])
+  @@index([creatorId, status])
+  @@index([receiptId])
+  @@index([certificateId])
+  @@map("auctions")
+}
+
+model AuctionParticipant {
+  id              String    @id @default(uuid())
+  auctionId       String
+  userId          String
+  number          Int // shown to others as "Bidder 3"
+  rulesAcceptedAt DateTime  @default(now())
+  blockedAt       DateTime?
+  blockedReason   String?
+  createdAt       DateTime  @default(now())
+
+  auction Auction        @relation(fields: [auctionId], references: [id])
+  user    User           @relation(fields: [userId], references: [id])
+  bids    AuctionBid[]
+  awards  AuctionAward[]
+
+  @@unique([auctionId, userId])
+  @@unique([auctionId, number])
+  @@index([userId])
+  @@map("auction_participants")
+}
+
+// Permanent. A bid is replaced by a later, better bid from the same participant; it is never edited or removed.
+model AuctionBid {
+  id              String    @id @default(uuid())
+  auctionId       String
+  participantId   String
+  seq             Int
+  price           Decimal   @db.Decimal(14, 2) // per unit
+  quantity        Decimal   @db.Decimal(14, 3)
+  quantityTons    Decimal   @db.Decimal(14, 3)
+  acceptsPartial  Boolean   @default(false)
+  receiptId       String? // procurement: the seller's own lot
+  certificateId   String?
+  note            String?
+  clientRequestId String?
+  createdAt       DateTime  @default(now())
+  voidedAt        DateTime?
+  voidedById      String?
+  voidReason      String?
+
+  auction     Auction            @relation(fields: [auctionId], references: [id])
+  participant AuctionParticipant @relation(fields: [participantId], references: [id])
+  certificate LotCertificate?    @relation(fields: [certificateId], references: [id])
+  awards      AuctionAward[]
+
+  @@unique([auctionId, seq])
+  @@unique([participantId, clientRequestId])
+  @@index([participantId, seq])
+  @@map("auction_bids")
+}
+
+model AuctionEvent {
+  id        String   @id @default(uuid())
+  auctionId String
+  type      String
+  actorId   String?
+  isPublic  Boolean  @default(false)
+  note      String?
+  data      Json?
+  createdAt DateTime @default(now())
+
+  auction Auction @relation(fields: [auctionId], references: [id])
+
+  @@index([auctionId, createdAt])
+  @@map("auction_events")
+}
+
+model AuctionAward {
+  id            String             @id @default(uuid())
+  awardSeq      Int                @unique @default(autoincrement())
+  awardNumber   String?            @unique
+  auctionId     String
+  participantId String
+  bidId         String
+  sellerId      String
+  buyerId       String
+  receiptId     String
+  certificateId String
+  orderId       String?            @unique
+  quantity      Decimal            @db.Decimal(14, 3)
+  quantityTons  Decimal            @db.Decimal(14, 3)
+  price         Decimal            @db.Decimal(14, 2)
+  amount        Decimal            @db.Decimal(16, 2)
+  reason        String? // procurement: why this offer was chosen
+  status        AuctionAwardStatus @default(CONFIRMED)
+  problemById   String?
+  problemNote   String?
+  problemAt     DateTime?
+  voidedAt      DateTime?
+  voidedById    String?
+  voidReason    String?
+  faultParty    String? // BUYER | SELLER | NONE
+  createdAt     DateTime           @default(now())
+
+  auction     Auction            @relation(fields: [auctionId], references: [id])
+  participant AuctionParticipant @relation(fields: [participantId], references: [id])
+  bid         AuctionBid         @relation(fields: [bidId], references: [id])
+  order       Order?             @relation(fields: [orderId], references: [id])
+  cases       QualityCase[]
+
+  @@unique([auctionId, participantId])
+  @@index([sellerId])
+  @@index([buyerId])
+  @@map("auction_awards")
+}
+
+// Money goes to the deposit bank, never to AgriConnect. These rows only record what that bank confirmed.
+model AuctionDeposit {
+  id             String               @id @default(uuid())
+  depositSeq     Int                  @unique @default(autoincrement())
+  depositNumber  String?              @unique
+  auctionId      String
+  userId         String
+  role           String // PARTICIPANT | CREATOR
+  institutionId  String
+  amount         Decimal              @db.Decimal(14, 2)
+  paidOn         DateTime
+  reference      String
+  proofKey       String
+  proofName      String
+  status         AuctionDepositStatus @default(REPORTED)
+  statusNote     String?
+  verifiedAt     DateTime?
+  verifiedById   String?
+  outcomeAt      DateTime?
+  outcomeById    String?
+  outcomeReference String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  auction Auction @relation(fields: [auctionId], references: [id])
+
+  @@index([auctionId, userId])
+  @@index([institutionId, status])
+  @@map("auction_deposits")
+}
+
+model QualityCase {
+  id                    String               @id @default(uuid())
+  caseSeq               Int                  @unique @default(autoincrement())
+  caseNumber            String?              @unique
+  awardId               String
+  openedById            String
+  status                QualityCaseStatus    @default(INSPECTION)
+  note                  String?
+  inspectionRequestId   String               @unique
+  comparison            Json?
+  beyondTolerance       Boolean?
+  verificationRequestId String?              @unique
+  verificationComparison Json?
+  verificationBeyond    Boolean?
+  respondBy             DateTime?
+  sellerResponse        String?
+  sellerRespondedAt     DateTime?
+  decision              QualityCaseDecision?
+  decisionNote          String?
+  adjustmentAmount      Decimal?             @db.Decimal(14, 2)
+  buyerAgreedAt         DateTime?
+  sellerAgreedAt        DateTime?
+  decidedAt             DateTime?
+  decidedById           String?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  award    AuctionAward          @relation(fields: [awardId], references: [id])
+  evidence QualityCaseEvidence[]
+  events   QualityCaseEvent[]
+
+  @@index([awardId, status])
+  @@index([status])
+  @@map("quality_cases")
+}
+
+model QualityCaseEvidence {
+  id           String   @id @default(uuid())
+  caseId       String
+  uploadedById String
+  label        String
+  s3Key        String
+  fileName     String
+  createdAt    DateTime @default(now())
+
+  case QualityCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId])
+  @@map("quality_case_evidence")
+}
+
+model QualityCaseEvent {
+  id        String   @id @default(uuid())
+  caseId    String
+  type      String
+  actorId   String?
+  note      String?
+  createdAt DateTime @default(now())
+
+  case QualityCase @relation(fields: [caseId], references: [id])
+
+  @@index([caseId, createdAt])
+  @@map("quality_case_events")
+}
+
+// A person AgriConnect has barred from auctions (for example after a default). Their other access is unchanged.
+model AuctionSuspension {
+  userId      String   @id
+  reason      String
+  createdById String
+  createdAt   DateTime @default(now())
+
+  @@map("auction_suspensions")
+}
+
+// ─── M3: eINSURANCE ──────────────────────────────────────────────────────────
+// Insurers set products, prices and terms, issue policies and decide claims. AgriConnect records it.
+// Premiums go straight to the insurer. The platform processing fee is a separate, fixed amount.
+enum InsuranceCategory {
+  CROP
+  TRANSPORT
+  WAREHOUSE
+}
+
+enum InsuranceProductStatus {
+  DRAFT
+  ACTIVE
+  SUSPENDED
+  WITHDRAWN
+}
+
+enum InsuranceQuoteStatus {
+  REQUESTED
+  INFO_REQUESTED
+  QUOTED
+  SELECTED
+  DECLINED // by the insurer
+  CLOSED // the applicant withdrew or chose another insurer
+  EXPIRED
+}
+
+enum InsurancePolicyStatus {
+  APPLIED
+  UNDERWRITING
+  PAYMENT_DUE
+  PAYMENT_REPORTED
+  AWAITING_POLICY // premium verified, policy document not issued yet
+  ACTIVE
+  EXPIRED
+  REJECTED // by the insurer, before cover
+  CANCELLED
+}
+
+enum InsurancePaymentStatus {
+  REPORTED
+  VERIFIED
+  REJECTED
+}
+
+enum InsuranceClaimStatus {
+  SUBMITTED
+  UNDER_REVIEW
+  INFO_REQUESTED
+  ASSESSMENT
+  APPROVED
+  PARTIALLY_APPROVED
+  REJECTED
+  SETTLED
+  WITHDRAWN
+}
+
+enum PlatformFeeStatus {
+  NONE
+  PENDING // agreed, due only once the policy is issued
+  DUE
+  REPORTED
+  PAID
+  WAIVED
+}
+
+enum InsuranceComplaintStatus {
+  OPEN
+  RESOLVED
+}
+
+model FarmPlot {
+  id        String   @id @default(uuid())
+  userId    String
+  name      String
+  areaAcres Decimal  @db.Decimal(10, 2)
+  village   String?
+  city      String
+  province  String
+  gps       String?
+  tenure    String // OWNED | LEASED | SHARED
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user     User                    @relation(fields: [userId], references: [id])
+  requests InsuranceQuoteRequest[]
+  policies InsurancePolicy[]
+
+  @@index([userId, isActive])
+  @@map("farm_plots")
+}
+
+model InsuranceProduct {
+  id                  String                 @id @default(uuid())
+  institutionId       String
+  category            InsuranceCategory
+  name                String
+  description         String?
+  structure           FinancingStructure // ISLAMIC = takaful
+  status              InsuranceProductStatus @default(DRAFT)
+  version             Int                    @default(1)
+  risks               String[]
+  otherRisks          String?
+  coverage            String
+  exclusions          String
+  commodities         String[]
+  regions             String[] // cities or provinces; empty = all of Pakistan
+  seasons             String[]
+  minSumInsured       Decimal                @db.Decimal(16, 2)
+  maxSumInsured       Decimal                @db.Decimal(16, 2)
+  minDays             Int
+  maxDays             Int
+  indicativeRatePct   Decimal?               @db.Decimal(7, 4)
+  minPremium          Decimal?               @db.Decimal(14, 2)
+  deductible          String
+  requiredDocuments   String[]
+  claimsProcess       String
+  claimNoticeDays     Int?
+  areaTrigger         String? // crop: what an area-wide declaration must say to trigger a claim
+  allowsOtherCover    Boolean                @default(false)
+  paymentInstructions String
+  createdById         String
+  publishedAt         DateTime?
+  createdAt           DateTime               @default(now())
+  updatedAt           DateTime               @updatedAt
+
+  institution Institution       @relation(fields: [institutionId], references: [id])
+  quotes      InsuranceQuote[]
+  policies    InsurancePolicy[]
+
+  @@index([institutionId, status])
+  @@index([category, status])
+  @@map("insurance_products")
+}
+
+// What the applicant wants to insure. One request can go to several insurers.
+model InsuranceQuoteRequest {
+  id                 String            @id @default(uuid())
+  requestSeq         Int               @unique @default(autoincrement())
+  requestNumber      String?           @unique
+  userId             String
+  category           InsuranceCategory
+  receiptId          String?
+  transportRequestId String?
+  plotId             String?
+  commodity          String
+  quantityTons       Decimal           @db.Decimal(14, 3)
+  declaredValue      Decimal           @db.Decimal(16, 2)
+  referenceValue     Decimal?          @db.Decimal(16, 2) // at the AgriConnect reference price, when one is set
+  coverFrom          DateTime
+  coverTo            DateTime
+  risks              String[]
+  subject            Json // the linked record as it was when the request was sent
+  details            Json?
+  notes              String?
+  consentAt          DateTime // insurers receiving this request may see the applicant's details
+  clientRequestId    String?
+  createdAt          DateTime          @default(now())
+
+  user             User              @relation(fields: [userId], references: [id])
+  receipt          WarehouseReceipt? @relation(fields: [receiptId], references: [id])
+  transportRequest TransportRequest? @relation(fields: [transportRequestId], references: [id])
+  plot             FarmPlot?         @relation(fields: [plotId], references: [id])
+  quotes           InsuranceQuote[]
+  documents        InsuranceDocument[]
+
+  @@unique([userId, clientRequestId])
+  @@index([receiptId])
+  @@index([transportRequestId])
+  @@index([plotId])
+  @@map("insurance_quote_requests")
+}
+
+model InsuranceQuote {
+  id              String               @id @default(uuid())
+  requestId       String
+  productId       String
+  institutionId   String
+  productVersion  Int
+  productSnapshot Json
+  status          InsuranceQuoteStatus @default(REQUESTED)
+  statusNote      String?
+  sumInsured      Decimal?             @db.Decimal(16, 2)
+  premium         Decimal?             @db.Decimal(14, 2)
+  tax             Decimal?             @db.Decimal(14, 2)
+  insurerFee      Decimal?             @db.Decimal(14, 2)
+  total           Decimal?             @db.Decimal(14, 2)
+  deductible      String?
+  coverFrom       DateTime?
+  coverTo         DateTime?
+  coverage        String?
+  exclusions      String?
+  conditions      String?
+  validUntil      DateTime?
+  quotedAt        DateTime?
+  quotedById      String?
+  closedAt        DateTime?
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  request     InsuranceQuoteRequest @relation(fields: [requestId], references: [id])
+  product     InsuranceProduct      @relation(fields: [productId], references: [id])
+  institution Institution           @relation(fields: [institutionId], references: [id])
+  policy      InsurancePolicy?
+  events      InsuranceEvent[]
+
+  @@unique([requestId, productId])
+  @@index([institutionId, status])
+  @@index([status, validUntil])
+  @@map("insurance_quotes")
+}
+
+// Starts as an application on the chosen quotation; becomes cover only when the insurer issues it.
+model InsurancePolicy {
+  id                    String                @id @default(uuid())
+  applicationSeq        Int                   @unique @default(autoincrement())
+  applicationNumber     String?               @unique
+  quoteId               String                @unique
+  userId                String
+  institutionId         String
+  productId             String
+  category              InsuranceCategory
+  receiptId             String?
+  transportRequestId    String?
+  plotId                String?
+  loanApplicationId     String?
+  status                InsurancePolicyStatus @default(APPLIED)
+  statusNote            String?
+  infoRequest           String?
+  // Agreed terms, copied from the quotation. Frozen by a database trigger.
+  terms                 Json
+  commodity             String
+  quantityTons          Decimal               @db.Decimal(14, 3)
+  sumInsured            Decimal               @db.Decimal(16, 2)
+  premium               Decimal               @db.Decimal(14, 2)
+  tax                   Decimal               @db.Decimal(14, 2)
+  insurerFee            Decimal               @db.Decimal(14, 2)
+  total                 Decimal               @db.Decimal(14, 2)
+  acceptedTermsAt       DateTime
+  coverFrom             DateTime
+  coverTo               DateTime
+  paymentDueBy          DateTime?
+  acceptedById          String?
+  paymentVerifiedAt     DateTime?
+  // The insurer's own policy. AgriConnect never makes up a policy number.
+  policyNumber          String?
+  policyDocumentId      String?               @unique
+  issuedAt              DateTime?
+  issuedById            String?
+  cancelRequestedAt     DateTime?
+  cancelRequestNote     String?
+  cancelledAt           DateTime?
+  cancelEffectiveOn     DateTime?
+  // AgriConnect's own processing fee: a fixed amount agreed at application, never part of the premium.
+  platformFee           Decimal               @default(0) @db.Decimal(12, 2)
+  platformFeeStatus     PlatformFeeStatus     @default(NONE)
+  platformFeeReference  String?
+  platformFeeNote       String?
+  platformFeeDecidedAt  DateTime?
+  platformFeeDecidedById String?
+  clientRequestId       String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+
+  quote            InsuranceQuote       @relation(fields: [quoteId], references: [id])
+  user             User                 @relation(fields: [userId], references: [id])
+  institution      Institution          @relation(fields: [institutionId], references: [id])
+  product          InsuranceProduct     @relation(fields: [productId], references: [id])
+  receipt          WarehouseReceipt?    @relation(fields: [receiptId], references: [id])
+  transportRequest TransportRequest?    @relation(fields: [transportRequestId], references: [id])
+  plot             FarmPlot?            @relation(fields: [plotId], references: [id])
+  loanApplication  LoanApplication?     @relation(fields: [loanApplicationId], references: [id])
+  policyDocument   InsuranceDocument?   @relation("IssuedPolicy", fields: [policyDocumentId], references: [id])
+  loans            Loan[]
+  payments         InsurancePayment[]
+  claims           InsuranceClaim[]
+  documents        InsuranceDocument[]  @relation("PolicyDocuments")
+  events           InsuranceEvent[]
+  complaints       InsuranceComplaint[]
+
+  @@unique([institutionId, policyNumber])
+  @@index([userId, status])
+  @@index([institutionId, status])
+  @@index([status, coverTo])
+  @@index([receiptId])
+  @@index([transportRequestId])
+  @@index([plotId])
+  @@index([loanApplicationId])
+  @@index([platformFeeStatus])
+  @@map("insurance_policies")
+}
+
+model InsurancePayment {
+  id              String                 @id @default(uuid())
+  paymentSeq      Int                    @unique @default(autoincrement())
+  paymentNumber   String?                @unique
+  policyId        String
+  kind            String // PREMIUM (applicant to insurer) | REFUND (insurer to applicant)
+  amount          Decimal                @db.Decimal(14, 2)
+  paidOn          DateTime
+  reference       String
+  status          InsurancePaymentStatus @default(REPORTED)
+  statusNote      String?
+  reportedById    String
+  decidedAt       DateTime?
+  decidedById     String?
+  clientRequestId String?
+  createdAt       DateTime               @default(now())
+
+  policy    InsurancePolicy     @relation(fields: [policyId], references: [id])
+  documents InsuranceDocument[]
+
+  @@unique([policyId, clientRequestId])
+  @@index([policyId])
+  @@map("insurance_payments")
+}
+
+model InsuranceClaim {
+  id                  String               @id @default(uuid())
+  claimSeq            Int                  @unique @default(autoincrement())
+  claimNumber         String?              @unique
+  policyId            String
+  userId              String
+  institutionId       String
+  status              InsuranceClaimStatus @default(SUBMITTED)
+  statusNote          String?
+  basis               String // INDIVIDUAL | AREA_EVENT
+  incidentDate        DateTime
+  incidentType        String
+  location            String
+  description         String
+  estimatedLoss       Decimal              @db.Decimal(16, 2)
+  lateNotice          Boolean              @default(false)
+  assessedLoss        Decimal?             @db.Decimal(16, 2)
+  assessmentNote      String?
+  assessedById        String?
+  approvedAmount      Decimal?             @db.Decimal(16, 2)
+  decisionReason      String?
+  decidedAt           DateTime?
+  decidedById         String?
+  settlementAmount    Decimal?             @db.Decimal(16, 2)
+  settlementReference String?
+  settledOn           DateTime?
+  settledById         String?
+  receivedAt          DateTime? // the claimant confirms the money arrived
+  clientRequestId     String?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  policy      InsurancePolicy      @relation(fields: [policyId], references: [id])
+  user        User                 @relation(fields: [userId], references: [id])
+  institution Institution          @relation(fields: [institutionId], references: [id])
+  documents   InsuranceDocument[]
+  events      InsuranceEvent[]
+  complaints  InsuranceComplaint[]
+
+  @@unique([policyId, clientRequestId])
+  @@index([userId, status])
+  @@index([institutionId, status])
+  @@map("insurance_claims")
+}
+
+model InsuranceDocument {
+  id           String    @id @default(uuid())
+  requestId    String?
+  policyId     String?
+  paymentId    String?
+  claimId      String?
+  kind         String // SUPPORTING | POLICY | PAYMENT_PROOF | CLAIM_PHOTO | CLAIM_DOCUMENT | ASSESSMENT
+  label        String
+  fileName     String
+  s3Key        String
+  mimeType     String
+  sizeBytes    Int
+  uploadedById String
+  uploadedBy   String // APPLICANT | INSURER
+  createdAt    DateTime  @default(now())
+
+  request   InsuranceQuoteRequest? @relation(fields: [requestId], references: [id])
+  policy    InsurancePolicy?       @relation("PolicyDocuments", fields: [policyId], references: [id])
+  payment   InsurancePayment?      @relation(fields: [paymentId], references: [id])
+  claim     InsuranceClaim?        @relation(fields: [claimId], references: [id])
+  issuedFor InsurancePolicy?       @relation("IssuedPolicy")
+
+  @@index([requestId])
+  @@index([policyId])
+  @@index([paymentId])
+  @@index([claimId])
+  @@map("insurance_documents")
+}
+
+// Permanent history of quotations, policies and claims.
+model InsuranceEvent {
+  id         String   @id @default(uuid())
+  quoteId    String?
+  policyId   String?
+  claimId    String?
+  type       String
+  actorParty String // APPLICANT | INSURER | ADMIN | SYSTEM
+  actorId    String?
+  note       String?
+  data       Json?
+  createdAt  DateTime @default(now())
+
+  quote  InsuranceQuote?  @relation(fields: [quoteId], references: [id])
+  policy InsurancePolicy? @relation(fields: [policyId], references: [id])
+  claim  InsuranceClaim?  @relation(fields: [claimId], references: [id])
+
+  @@index([quoteId])
+  @@index([policyId])
+  @@index([claimId])
+  @@map("insurance_events")
+}
+
+// A complaint is answered by the insurer and followed up by AgriConnect. It never changes a decision by itself.
+model InsuranceComplaint {
+  id              String                   @id @default(uuid())
+  complaintSeq    Int                      @unique @default(autoincrement())
+  complaintNumber String?                  @unique
+  policyId        String
+  claimId         String?
+  userId          String
+  subject         String
+  description     String
+  status          InsuranceComplaintStatus @default(OPEN)
+  insurerReply    String?
+  insurerReplyAt  DateTime?
+  resolution      String?
+  resolvedAt      DateTime?
+  resolvedById    String?
+  createdAt       DateTime                 @default(now())
+
+  policy InsurancePolicy @relation(fields: [policyId], references: [id])
+  claim  InsuranceClaim? @relation(fields: [claimId], references: [id])
+
+  @@index([status])
+  @@index([policyId])
+  @@map("insurance_complaints")
+}
+
+// ─── M4: e-RICE ANALYZER ─────────────────────────────────────────────────────
+// Indicative photo assessments. They are kept apart from laboratory reports and lot certificates on purpose.
+
+enum RiceSampleType {
+  MILLED_RICE
+  BROWN_RICE
+  PADDY
+}
+
+enum RiceScanStatus {
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model RiceScan {
+  id              String         @id @default(uuid())
+  scanSeq         Int            @unique @default(autoincrement())
+  scanNumber      String         @unique
+  userId          String
+  clientRequestId String?
+  sampleType      RiceSampleType
+  sampleReference String?
+  variety         String? // as declared by the user
+  moisturePct     Decimal?       @db.Decimal(4, 1) // the user's own meter reading
+  status          RiceScanStatus @default(PROCESSING)
+  failureReason   String?
+  countsToLimit   Boolean        @default(true) // false when AgriConnect or Claude failed, not the photo
+  analyzerVersion String
+  model           String?
+  consentAt       DateTime // the user agreed that this photo is sent to Anthropic
+  measurement     Json // what the browser measured: scale, grains, grains left out
+  results         Json? // figures worked out here from the measured grains; null when measuring failed
+  assessment      Json? // Claude's visual assessment
+  score           Int?
+  grade           String?
+  imageKey        String?
+  imageExpiresAt  DateTime
+  imageDeletedAt  DateTime?
+  inputTokens     Int?
+  outputTokens    Int?
+  createdAt       DateTime       @default(now())
+  completedAt     DateTime?
+
+  user  User           @relation(fields: [userId], references: [id])
+  links RiceScanLink[]
+
+  @@unique([userId, clientRequestId])
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([imageExpiresAt])
+  @@map("rice_scans")
+}
+
+// Shows a scan on one of the owner's listings or auctions. Never a certificate.
+model RiceScanLink {
+  id        String    @id @default(uuid())
+  scanId    String
+  productId String?
+  auctionId String?
+  createdAt DateTime  @default(now())
+  removedAt DateTime?
+
+  scan    RiceScan @relation(fields: [scanId], references: [id])
+  product Product? @relation(fields: [productId], references: [id], onDelete: Cascade)
+  auction Auction? @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+
+  @@index([scanId])
+  @@index([productId])
+  @@index([auctionId])
+  @@map("rice_scan_links")
 }

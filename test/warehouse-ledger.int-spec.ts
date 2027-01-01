@@ -100,7 +100,7 @@ describeDb('Warehouse, lien, gate-out, insurance & invoices (real database)', ()
       await svc.warehouse.confirmLien(lienId, admin.id, { loanRefNo: 'NBP-77' } as any);
 
       const results = await Promise.allSettled([
-        svc.warehouse.releaseLien(lienId, operator.id, 'WAREHOUSE', 'NBP/REL/1'),
+        svc.warehouse.releaseLien(lienId, admin.id, 'ADMIN', 'NBP/REL/1'),
         svc.warehouse.releaseLien(lienId, admin.id, 'ADMIN', 'NBP/REL/1'),
       ]);
       expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1);

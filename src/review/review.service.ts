@@ -143,7 +143,7 @@ export class ReviewService {
     switch (subjectType) {
       case 'WAREHOUSE_PROFILE': return destination('/warehouse-portal', { tab: 'review', entityType: 'clarification', entityId: clarificationId });
       case 'TESTING_AGENCY_PROFILE': return destination('/testing-portal', { entityType: 'clarification', entityId: clarificationId });
-      case 'TRANSPORT_PROFILE': return destination('/transport-portal', { entityType: 'clarification', entityId: clarificationId });
+      case 'TRANSPORT_PROFILE': return destination('/transport-portal', { tab: 'review', entityType: 'clarification', entityId: clarificationId });
       default: return destination('/account', { tab: 'profile', entityType: 'clarification', entityId: clarificationId });
     }
   }

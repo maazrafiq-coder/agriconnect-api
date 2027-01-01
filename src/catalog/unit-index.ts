@@ -72,6 +72,13 @@ export class UnitIndex {
     };
   }
 
+  /** Quantity in metric tons, or null when the unit has no weight conversion. */
+  toTons(quantity: number, unit: string, categorySlug?: string | null): number | null {
+    const from = this.resolve(unit, categorySlug);
+    const ton = this.rows.find((r) => !r.categoryId && ['tons', 'ton', 'tonnes', 'tonne', 'metric ton', 'metric tons'].includes(r.name.toLowerCase()));
+    return from && ton && canConvert(from, ton) ? convertQuantity(quantity, from, ton) : null;
+  }
+
   /** Price per `target` unit, used for sorting; null when not convertible. */
   priceIn(p: ListingLike, target: IndexedUnit): number | null {
     const from = this.resolve(p.unit, p.category);

@@ -59,7 +59,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         case 'P2022':
           status = HttpStatus.INTERNAL_SERVER_ERROR;
           message =
-            "Database schema is out of date. Run `npx prisma db push` against this environment's database.";
+            'The service is being updated. Please try again shortly.';
           break;
 
         default:
