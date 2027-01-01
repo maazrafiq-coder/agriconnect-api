@@ -12,17 +12,20 @@ import { destination } from '../notifications/destinations';
 import { IdlePause } from '../common/utils/idle-pause.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { recordAudit } from '../common/utils/audit.util';
-import { renderPdfDocument } from '../common/pdf/pdf.util';
+import { XLSX_MIME } from '../common/xlsx/xlsx.util';
 import { ProductsService } from '../products/products.service';
 import { PUBLISHED } from '../auctions/auctions.service';
 import { todayPk } from '../loans/loan-math.util';
 import { AnalysisError, RiceClaudeService } from './rice-claude.service';
 import { RiceConfigService } from './rice-config.service';
 import { CreateRiceScanDto, LinkRiceScanDto } from './rice.dto';
-import { ANALYZER_VERSION, Assessment, cleanAssessment, DISCLAIMER, measurementText, Measurement, readMeasurement, Results, SAMPLE, scoreOf, stripJpeg, workOut } from './rice.util';
+import { ANALYZER_VERSION, checksOf, cleanAssessment, DISCLAIMER, measurementText, Measurement, opinionOf, readMeasurement, Results, SAMPLE, scoreOf, stripJpeg, workOut } from './rice.util';
+import { compare, comparePdf, compareXlsx, grainsWithGroup, reportData, reportPdf, reportXlsx } from './rice-report';
 
 const DAY = 86_400_000;
 const STUCK_MINUTES = 15;
+const MAX_COMPARE = 5;
+export type ReportFormat = 'pdf' | 'xlsx';
 export const MAX_IMAGE_BYTES = 3.5 * 1024 * 1024; // Claude accepts 5 MB once encoded
 const live = { where: { removedAt: null }, include: { product: { select: { id: true, name: true } }, auction: { select: { id: true, title: true, auctionNumber: true } } } } as const;
 
@@ -80,7 +83,7 @@ export class RiceService {
       if (answer?.is_rice === false) data = { ...used, status: 'FAILED', failureReason: 'No rice was recognised in the photo.' };
       else {
         const assessment = cleanAssessment(answer, scan.sampleType === 'PADDY'), graded = scoreOf(results, assessment);
-        data = { ...used, status: 'COMPLETED', assessment: { ...assessment, scoreBasis: graded?.basis ?? null } as any, score: graded?.score ?? null, grade: graded?.grade ?? null };
+        data = { ...used, status: 'COMPLETED', assessment: { ...assessment, scoreBasis: graded?.basis ?? null, opinion: opinionOf(answer, !!graded) } as any, score: graded?.score ?? null, grade: graded?.grade ?? null };
       }
     } catch (e: any) {
       if (!(e instanceof AnalysisError)) this.logger.error(`Scan ${scan.id} failed: ${e?.message}`);
@@ -101,7 +104,7 @@ export class RiceService {
     const { grains: _grains, ...measuring } = s.measurement as any;
     return {
       id: s.id, scanNumber: s.scanNumber, sampleType: s.sampleType, variety: s.variety, moisturePct: s.moisturePct === null ? null : Number(s.moisturePct), status: s.status, createdAt: s.createdAt, completedAt: s.completedAt,
-      results: s.results, measuring: { ok: !!s.results, reason: s.results ? null : measuring.reason ?? 'The grains were not measured.' }, assessment: s.assessment, score: s.score, grade: s.grade, analyzerVersion: s.analyzerVersion, disclaimer: DISCLAIMER,
+      results: s.results, measuring: { ok: !!s.results, reason: s.results ? null : measuring.reason ?? 'The grains were not measured.' }, assessment: s.assessment, checks: s.status === 'COMPLETED' ? checksOf(s.results as any, (s.assessment ?? {}) as any, s.moisturePct !== null) : null, score: s.score, grade: s.grade, analyzerVersion: s.analyzerVersion, disclaimer: DISCLAIMER,
     };
   }
   private own(s: any) {
@@ -115,9 +118,13 @@ export class RiceService {
     if (!s) throw new NotFoundException('Scan not found');
     return s;
   }
+  private async contact(userId: string) {
+    const u = await this.prisma.user.findUnique({ where: { id: userId }, select: { phoneNumber: true, profile: { select: { fullName: true } } } });
+    return { name: u?.profile?.fullName ?? null, phone: u?.phoneNumber ?? null };
+  }
   async get(userId: string, id: string) {
     const s = await this.mine(userId, id);
-    return { ...this.own(s), grains: s.results ? (s.measurement as any).grains : [] };
+    return { ...this.own(s), contact: await this.contact(userId), grains: s.results ? grainsWithGroup(s.measurement as any) : [] };
   }
   async list(userId: string, page = 1) {
     const take = 20;
@@ -174,31 +181,28 @@ export class RiceService {
   }
 
   // ─── REPORT ───────────────────────────────────────────────────────────────
-  async report(viewerId: string, id: string) {
+  async report(viewerId: string, id: string, format: ReportFormat = 'pdf') {
     const s = await this.prisma.riceScan.findFirst({ where: { id, OR: [{ userId: viewerId }, { links: { some: this.visible(viewerId) } }] } });
     if (!s) throw new NotFoundException('Scan not found');
     if (s.status !== 'COMPLETED') throw new BadRequestException('The report is available once the analysis is complete.');
-    const r = s.results as unknown as Results | null, a = s.assessment as unknown as Assessment & { scoreBasis: string[] | null }, isOwner = s.userId === viewerId;
-    const line = (label: string, v: any, unit = '') => (v === null || v === undefined || v === '' ? [] : [{ label: `${label}: ${v}${unit}` }]);
-    const pdf = await renderPdfDocument({
-      documentTitle: 'RICE IMAGE ANALYSIS', documentNumber: s.scanNumber, issuedAt: s.completedAt!, fromLabel: 'Type of document', fromLines: ['Digital image assessment', 'Indicative only', 'Not a laboratory certificate'],
-      toLabel: 'Sample', toLines: [SAMPLE[s.sampleType].name, s.variety ? `Declared variety: ${s.variety}` : '', isOwner && s.sampleReference ? `Reference: ${s.sampleReference}` : ''],
-      meta: [
-        ['Scanned', new Date(s.createdAt).toLocaleString('en-GB', { timeZone: 'Asia/Karachi', dateStyle: 'medium', timeStyle: 'short' })], ['Measured from', r ? `${r.grainCount} separate grains; ${r.touching} touching and ${r.cut} cut off were left out` : `Not measured. ${(s.measurement as any).reason ?? ''}`],
-        ['Scale', r ? `${r.pxPerMm} pixels per mm, set by the user on a ruler in the photo` : 'None'], ['Indicative score', s.score === null ? 'Not given' : `${s.score} of 100: ${s.grade}`], ...(a.scoreBasis?.length ? [['Score made up of', a.scoreBasis.join('; ')] as [string, string]] : []), ['Analyzer version', `${s.analyzerVersion}, ${s.model}`],
-      ],
-      lineItems: [
-        ...(r ? [...line('Average length of whole grains', r.avgLengthMm, ' mm'), ...line('Average width of whole grains', r.avgWidthMm, ' mm'), ...line('Length to width ratio', r.lwRatio), ...line('Whole grains', r.wholePct, '%'), ...line('Head broken', r.headBrokenPct, '%'), ...line('Broken (B1, B2 and B3)', `${r.brokenPct}% (${r.b1Pct}%, ${r.b2Pct}%, ${r.b3Pct}%)`)] : []),
-        ...line('Likely variety, by appearance', a.variety.name && `${a.variety.name}${a.variety.confidence ? ` (confidence: ${a.variety.confidence.toLowerCase()})` : ''}`), ...a.otherVarieties.flatMap((v) => line('Possible other variety', `${v.name}${v.pct === null ? '' : `, about ${v.pct}%`}`)),
-        ...line('Chalky, by eye', a.chalkyPct, '%'), ...line('Damaged, by eye', a.damagedPct, '%'), ...line('Discoloured, by eye', a.discolouredPct, '%'), ...line('Yellow, by eye', a.yellowPct, '%'), ...line('Immature, by eye', a.immaturePct, '%'), ...line('Foreign matter, by eye', a.foreignMatterPct, '%'),
-        ...line('Uniformity, by eye', a.uniformity, ' of 100'), ...line('Colour', a.colour), ...line('Shape', a.shape), ...line('Milling', a.millingDegree), ...line('Husk', a.paddy && [a.paddy.huskColour, a.paddy.huskCondition].filter(Boolean).join(', ')),
-        ...line('Moisture, stated by the user', s.moisturePct === null ? null : Number(s.moisturePct), '%'), ...line('Observations', a.observations), ...line('Conclusion', a.conclusion),
-      ],
-      footerNote: `${DISCLAIMER} "By eye" figures are estimates made by artificial intelligence from the photo. Percentages are by number of grains, not weight. For a sale that needs certified quality, use an approved laboratory.`,
-    });
-    const key = `rice-reports/${s.id}${isOwner ? '' : '-shared'}.pdf`;
-    await this.storage.putObject(key, pdf, 'application/pdf');
-    return { url: await this.storage.getPresignedUrl(key, 300), fileName: `${s.scanNumber}.pdf` };
+    const isOwner = s.userId === viewerId, c = isOwner ? await this.contact(viewerId) : null;
+    const data = reportData(s, c && { reference: s.sampleReference, ...c, grains: (s.measurement as unknown as Measurement).grains ?? [] });
+    return this.file(`rice-reports/${s.id}/${s.scanNumber}${isOwner ? '' : '-shared'}`, format, () => (format === 'xlsx' ? reportXlsx(data) : reportPdf(data)));
+  }
+  private async file(name: string, format: ReportFormat, make: () => Buffer | Promise<Buffer>) {
+    const key = `${name}.${format}`;
+    await this.storage.putObject(key, await make(), format === 'xlsx' ? XLSX_MIME : 'application/pdf');
+    return { url: await this.storage.getPresignedUrl(key, 300), fileName: key.split('/').pop() };
+  }
+
+  /** Side by side, the person's own scans only. Without a format it returns the figures for the screen. */
+  async compare(userId: string, ids: string[], format?: ReportFormat) {
+    const wanted = [...new Set(ids)];
+    if (wanted.length < 2 || wanted.length > MAX_COMPARE) throw new BadRequestException(`Choose 2 to ${MAX_COMPARE} scans to compare.`);
+    const rows = await this.prisma.riceScan.findMany({ where: { id: { in: wanted }, userId, status: 'COMPLETED' } });
+    if (rows.length !== wanted.length) throw new NotFoundException('Scan not found');
+    const result = compare(wanted.map((id) => rows.find((r) => r.id === id)!));
+    return format ? this.file(`rice-reports/compare/${randomUUID()}/rice-comparison`, format, () => (format === 'xlsx' ? compareXlsx(result) : comparePdf(result))) : result;
   }
 
   // ─── ADMINISTRATOR ────────────────────────────────────────────────────────

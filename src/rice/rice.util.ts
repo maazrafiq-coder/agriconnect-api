@@ -114,18 +114,60 @@ export function cleanAssessment(a: any, paddy: boolean) {
   const pct = (v: any) => { const n = typeof v === 'string' && v.trim() ? Number(v) : v; return between(n, 0, 100) ? r1(n) : null; };
   const text = (v: any, max = 200) => { const t = typeof v === 'string' ? v.trim() : ''; return t && !/^(cannot determine|none detected|n\/a|null)$/i.test(t) ? t.slice(0, max) : null; };
   const list = (v: any) => (Array.isArray(v) ? v.map((x) => text(typeof x === 'string' ? x : x?.name, 80)).filter(Boolean).slice(0, 6) : []);
-  const other = a?.contrasting_variety?.detected === true ? [a.contrasting_variety.basmati_admix, a.contrasting_variety.non_basmati_admix].map((x) => ({ name: text(x?.name, 80), pct: pct(x?.estimated_pct), cues: text(x?.visual_cues, 300) })).filter((x) => x.name) : [];
+  const colours = (Array.isArray(a?.color_analysis?.color_distribution) ? a.color_analysis.color_distribution : []).map((c: any) => ({ label: text(c?.label ?? c?.color ?? c?.name, 60), pct: pct(c?.percentage ?? c?.pct) })).filter((c: any) => c.label && c.pct !== null).slice(0, 8) as { label: string; pct: number }[];
+  const other = a?.contrasting_variety?.detected === true ? [a.contrasting_variety.basmati_admix, a.contrasting_variety.non_basmati_admix].map((x, i) => ({ kind: i ? 'Non-Basmati' : 'Basmati', name: text(x?.name, 80), pct: pct(x?.estimated_pct), cues: text(x?.visual_cues, 300) })).filter((x) => x.name) : [];
   return {
     imageQuality: text(a?.image_quality, 40),
-    variety: { name: text(a?.variety?.name, 120), confidence: text(a?.variety?.confidence, 20), reasoning: text(a?.variety?.reasoning, 1200), alternatives: list(a?.variety?.alternatives), sameLookAs: text(a?.variety?.visually_indistinguishable_from, 200) },
-    otherVarieties: other,
+    variety: { name: text(a?.variety?.name, 120), confidence: text(a?.variety?.confidence, 20), reasoning: text(a?.variety?.reasoning, 1200), alternatives: list(a?.variety?.alternatives), sameLookAs: text(a?.variety?.visually_indistinguishable_from, 200), confidenceReason: text(a?.variety?.confidence_reason, 400), category: text(a?.variety?.category, 80), origin: text(a?.variety?.origin, 80) },
+    mainVariety: { name: text(a?.main_variety?.name, 120), pct: pct(a?.main_variety?.estimated_pct), basis: text(a?.main_variety?.basis, 300) },
+    otherVarieties: other, otherVarietiesNote: text(a?.contrasting_variety?.admix_note, 400),
+    deadPct: pct(a?.dead_grain_pct), paddyHuskPct: pct(a?.paddy_husk_pct), admixturePct: pct(a?.admixture_total_pct), colours, cannotAssess: (Array.isArray(a?.missing_parameters) ? a.missing_parameters : []).map((x: any) => text(x, 80)).filter(Boolean).slice(0, 15) as string[],
+    moistureEstimate: a?.moisture_visual_estimated === true && pct(a?.moisture_visual_estimate_pct) !== null ? { pct: pct(a.moisture_visual_estimate_pct), confidence: text(a?.moisture_visual_confidence, 20), cues: text(a?.moisture_visual_cues, 300) } : null,
     chalkyPct: pct(a?.chalky_pct), chalkType: text(a?.chalk_type, 60), damagedPct: pct(a?.damaged_pct), discolouredPct: pct(a?.discolored_pct), yellowPct: pct(a?.yellow_grain_pct), immaturePct: pct(a?.immature_pct), foreignMatterPct: pct(a?.foreign_matter_pct),
     millingDegree: text(a?.milling_degree, 60), whiteness: pct(a?.whiteness_index), uniformity: pct(a?.uniformity_score), shape: text(a?.curvature, 60), surface: text(a?.surface_texture, 60), colour: text(a?.color_analysis?.dominant_color, 80), colourNote: text(a?.color_analysis?.color_note, 400),
-    paddy: paddy && a?.paddy_specific ? { huskColour: text(a.paddy_specific.husk_color, 60), huskCondition: text(a.paddy_specific.husk_integrity, 60), filledPct: pct(a.paddy_specific.filled_grain_est_pct), unfilledPct: pct(a.paddy_specific.unfilled_grain_est_pct) } : null,
+    paddy: paddy && a?.paddy_specific ? { huskColour: text(a.paddy_specific.husk_color, 60), huskCondition: text(a.paddy_specific.husk_integrity, 60), filledPct: pct(a.paddy_specific.filled_grain_est_pct), unfilledPct: pct(a.paddy_specific.unfilled_grain_est_pct), greenPct: pct(a.paddy_specific.green_immature_pct), otherMatterPct: pct(a.paddy_specific.non_paddy_contaminant_pct) } : null,
     observations: text(a?.observations, 2000), conclusion: text(a?.conclusion, 2000),
   };
 }
 export type Assessment = ReturnType<typeof cleanAssessment>;
+
+/** Claude's view of price and market. Kept only beside a real score, and always shown as an opinion, never as a grade. */
+export type Opinion = { priceTier: string | null; market: string | null; tipBrokenPct: number | null };
+export function opinionOf(a: any, scored: boolean): Opinion | null {
+  if (!scored) return null;
+  const text = (v: any) => (typeof v === 'string' && v.trim() && !/^(cannot determine|n\/a|null|none)$/i.test(v.trim()) ? v.trim().slice(0, 120) : null);
+  return { priceTier: text(a?.price_tier), market: text(a?.export_grade?.market_suitability), tipBrokenPct: between(a?.tip_broken_pct, 0, 100) ? r1(a.tip_broken_pct) : null };
+}
+
+export type Check = { level: 'PASS' | 'WARN' | 'FAIL'; text: string };
+/** The original's validation list, worked out from the saved figures. */
+export function checksOf(r: Results | null, a: Partial<Assessment>, moistureStated = false): { overall: Check['level']; items: Check[] } {
+  const items: Check[] = [], add = (level: Check['level'], text: string) => items.push({ level, text });
+  if (r) {
+    add('PASS', 'Measured with a ruler in the photo.');
+    const near = (x: number, y: number, by: number) => Math.abs(x - y) <= by, sum = r.wholePct + r.headBrokenPct + r.b1Pct + r.b2Pct + r.b3Pct;
+    add(near(sum, 100, 1) ? 'PASS' : 'FAIL', `The five grain groups add up to ${r1(sum)}%.`);
+    add(near(r.b1Pct + r.b2Pct + r.b3Pct, r.brokenPct, 0.5) && near(r.wholePct + r.headBrokenPct, r.headRicePct, 0.5) ? 'PASS' : 'WARN', 'Total broken and head rice match the grain groups.');
+    add(near(r.avgLengthMm / r.avgWidthMm, r.lwRatio, 0.3) ? 'PASS' : 'WARN', 'Length to width matches the average length and width.');
+  } else add('WARN', 'The grains were not measured, so sizes and broken grains are not given.');
+  for (const [v, lo, hi, name, unit] of [[r?.brokenPct, 0, 60, 'Broken', '%'], [a.chalkyPct, 0, 80, 'Chalky', '%'], [a.damagedPct, 0, 30, 'Damaged', '%'], [a.foreignMatterPct, 0, 10, 'Foreign matter', '%'], [a.whiteness, 20, 100, 'Whiteness', ''], [r?.avgLengthMm, 3, 12, 'Average length', ' mm'], [r?.avgWidthMm, 1, 5, 'Average width', ' mm'], [r?.lwRatio, 1, 7, 'Length to width', '']] as [number | null | undefined, number, number, string, string][]) {
+    if (v === null || v === undefined) continue;
+    if (v < lo || v > hi) add('FAIL', `${name}: ${v}${unit} is outside the usual range, ${lo} to ${hi}${unit}.`); else add('PASS', `${name}: ${v}${unit} is within the usual range.`);
+  }
+  const name = a.variety?.name ?? '', v = name.toLowerCase();
+  if (r && /japonica|arborio/.test(v) && r.lwRatio > 3) add('FAIL', `${name} does not fit a length to width of ${r.lwRatio}. It is usually below 2.5.`);
+  if (r && v.includes('1121') && !v.includes('1885') && r.avgLengthMm < 7.5) add('FAIL', `${name} does not fit an average length of ${r.avgLengthMm} mm. It is usually above 7.5 mm.`);
+  if (a.moistureEstimate && !moistureStated) add('WARN', `The moisture of ${a.moistureEstimate.pct}% is a guess by eye. Use a moisture meter.`);
+  const rank = { FAIL: 0, WARN: 1, PASS: 2 };
+  items.sort((x, y) => rank[x.level] - rank[y.level]);
+  return { overall: items[0].level, items };
+}
+
+/** Length and shape names by the limits in the owner's instructions, for husked rice only. */
+export const lengthName = (r: Results) => (r.avgLengthMm > 7 ? 'Extra long' : r.avgLengthMm >= 6 ? 'Long' : r.avgLengthMm > 5 ? 'Medium' : 'Short');
+export const shapeName = (r: Results) => (r.lwRatio > 3 ? 'Slender' : r.lwRatio > 2 ? 'Medium' : r.lwRatio > 1 ? 'Bold' : 'Round');
+/** typical: wholeLength() of all the grains, not the rounded figure, so every grain lands in the group it was counted in. */
+export const grainGroup = (length: number, typical: number) => { const s = length / typical; return s >= 0.85 ? 'Whole' : s >= 0.65 ? 'Head broken' : s >= 0.5 ? 'B1' : s >= 0.25 ? 'B2' : 'B3'; };
 
 /** v21's scoring. Needs measured breakage and a view on chalky and damaged grains; otherwise there is no score. */
 export function scoreOf(r: Results | null, a: Assessment): { score: number; grade: string; basis: string[] } | null {
