@@ -11,7 +11,7 @@ import { ReceiptStatus, LienStatus, TransactionType, BookingStatus, Notification
 import {
   IsString, IsNumber, IsOptional, IsBoolean, IsDateString, IsArray, IsObject, IsIn, Min, MinLength, MaxLength, Matches } from 'class-validator';
 import { GPS_OR_EMPTY } from '../common/utils/gps.util';
-import { v4 as uuidv4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { withBookingReference, withBookingReferences, formatBookingReference } from '../common/utils/booking-reference.util';
 import { formatDocumentNumber } from '../common/utils/document-number.util';
 import { renderPdfDocument, PdfLineItem } from '../common/pdf/pdf.util';
@@ -724,7 +724,7 @@ export class WarehouseService {
         // (a shared 'PENDING' string would collide under concurrency).
         const seqHolder = await tx.warehouseReceipt.create({
           data: {
-            receiptNumber: `TMP-${uuidv4()}`,
+            receiptNumber: `TMP-${randomUUID()}`,
             bookingId,
             warehouseId: booking.warehouseId,
             ownerId: booking.depositorId,
@@ -786,7 +786,7 @@ export class WarehouseService {
     // placeholder is unique per call (grnNumber is UNIQUE).
     const seqHolder = await tx.goodsReceiptNote.create({
       data: {
-        grnNumber: `TMP-${uuidv4()}`,
+        grnNumber: `TMP-${randomUUID()}`,
         bookingId: booking.id,
         warehouseId: booking.warehouseId,
         depositorId: booking.depositorId,
@@ -849,7 +849,7 @@ export class WarehouseService {
 
     const seqHolder = await this.prisma.warehouseInvoice.create({
       data: {
-        invoiceNumber: `TMP-${uuidv4()}`,
+        invoiceNumber: `TMP-${randomUUID()}`,
         bookingId: booking.id,
         warehouseId: booking.warehouseId,
         depositorId: booking.depositorId,
@@ -1743,7 +1743,7 @@ export class WarehouseService {
             receiptId: dto.receiptId,
             provider: quote.provider,
             planName: 'Storage cover',
-            policyNumber: `TMP-${uuidv4()}`,
+            policyNumber: `TMP-${randomUUID()}`,
             coverageAmount: quote.coverageAmount,
             premiumAmount: quote.premiumAmount,
             coverage: "As per the warehouse's storage insurance terms",
