@@ -2,7 +2,26 @@ import { Test } from '@nestjs/testing';
 import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { WarehouseService } from './warehouse.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { BookingStatus, ReceiptStatus, LienStatus } from '@prisma/client';
+import { StockService } from '../stock/stock.service';
+import { stockStub } from '../stock/stock.testing';
+import { StorageService } from '../common/storage/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { SettingsService } from '../settings/settings.service';
+import { Prisma, BookingStatus, ReceiptStatus, LienStatus } from '@prisma/client';
+
+// Stub — the booking lifecycle transitions covered here don't touch
+// invoice/GRN/gate-pass PDF generation directly (issueReceipt's GRN
+// side-effect is covered separately), but WarehouseService's constructor
+// now requires StorageService, so the DI container needs *something*.
+const storageStub = {
+  putObject: jest.fn(),
+  getPresignedUrl: jest.fn(),
+  deleteObject: jest.fn(),
+};
+
+// Notifications are best-effort side effects; most tests only care that they
+// don't break the action. Specific tests assert on `notificationsStub.notify*`.
+const notificationsStub = { notify: jest.fn().mockResolvedValue(undefined), notifyMany: jest.fn().mockResolvedValue(undefined) };
 
 /**
  * Round 2, Milestone 2 — warehouse booking state machine.
@@ -29,22 +48,31 @@ describe('WarehouseService — booking lifecycle', () => {
     receipt: null,
   };
 
+  let stock: ReturnType<typeof stockStub>;
+
   beforeEach(async () => {
+    stock = stockStub();
     prisma = {
       storageBooking: {
         findUnique: jest.fn().mockResolvedValue(baseBooking),
         update: jest.fn().mockImplementation(({ where, data }) =>
           Promise.resolve({ ...baseBooking, ...data, warehouse: baseWarehouse })),
         findMany: jest.fn().mockResolvedValue([baseBooking]),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findUniqueOrThrow: jest.fn().mockResolvedValue({ ...baseBooking, status: BookingStatus.COMPLETED }),
       },
       warehouseReceipt: {
         update: jest.fn().mockResolvedValue({}),
       },
-      $transaction: jest.fn().mockImplementation((ops) => Promise.all(ops)),
+      warehouseInvoice: { findUnique: jest.fn().mockResolvedValue(null) },
+      gateOutPass: { findFirst: jest.fn().mockResolvedValue({ id: 'pass-1' }) },
+      transaction: { create: jest.fn().mockResolvedValue({}) },
+      // Supports both the array form and the interactive (callback) form.
+      $transaction: jest.fn().mockImplementation((arg) => (typeof arg === 'function' ? arg(prisma) : Promise.all(arg))),
     };
 
     const moduleRef = await Test.createTestingModule({
-      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }],
+      providers: [WarehouseService, { provide: PrismaService, useValue: prisma }, { provide: StockService, useValue: stock }, { provide: StorageService, useValue: storageStub }, { provide: NotificationsService, useValue: notificationsStub }, { provide: SettingsService, useValue: { getCommodityPricePerTon: jest.fn().mockResolvedValue(38000), getEinsuranceEnabled: jest.fn().mockResolvedValue(false), getEloanEnabled: jest.fn().mockResolvedValue(false), getPlatformFeePct: jest.fn().mockResolvedValue(1.5) } }],
     }).compile();
 
     service = moduleRef.get(WarehouseService);
@@ -90,6 +118,11 @@ describe('WarehouseService — booking lifecycle', () => {
       );
     });
 
+    it('writes no refund when nothing was paid', async () => {
+      await service.rejectBooking('operator-1', 'booking-1', dto);
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
     it('cannot reject a booking that is already ACTIVE', async () => {
       prisma.storageBooking.findUnique.mockResolvedValue({ ...baseBooking, status: BookingStatus.ACTIVE });
       await expect(service.rejectBooking('operator-1', 'booking-1', dto)).rejects.toThrow(BadRequestException);
@@ -116,6 +149,23 @@ describe('WarehouseService — booking lifecycle', () => {
       await expect(service.cancelBooking('buyer-1', 'BUYER', 'booking-1', {})).rejects.toThrow(BadRequestException);
     });
 
+    it('books a REFUND when a booking is cancelled after its invoice was PAID', async () => {
+      prisma.storageBooking.findUnique.mockResolvedValue({ ...baseBooking, status: BookingStatus.ACCEPTED });
+      prisma.warehouseInvoice.findUnique.mockResolvedValue({ status: 'PAID', totalAmount: 125000, invoiceNumber: 'INV-2026-000007' });
+      await service.cancelBooking('buyer-1', 'BUYER', 'booking-1', {});
+      expect(prisma.transaction.create).toHaveBeenCalledTimes(1);
+      expect(prisma.transaction.create.mock.calls[0][0].data).toMatchObject({
+        userId: 'buyer-1', type: 'REFUND', amount: 125000, referenceId: 'booking-1', referenceType: 'storage',
+      });
+    });
+
+    it('books no refund when the invoice was never paid', async () => {
+      prisma.storageBooking.findUnique.mockResolvedValue({ ...baseBooking, status: BookingStatus.ACCEPTED });
+      prisma.warehouseInvoice.findUnique.mockResolvedValue({ status: 'UNPAID', totalAmount: 125000 });
+      await service.cancelBooking('buyer-1', 'BUYER', 'booking-1', {});
+      expect(prisma.transaction.create).not.toHaveBeenCalled();
+    });
+
     it('can cancel an ACCEPTED booking (before goods arrive)', async () => {
       prisma.storageBooking.findUnique.mockResolvedValue({ ...baseBooking, status: BookingStatus.ACCEPTED });
       const result = await service.cancelBooking('buyer-1', 'BUYER', 'booking-1', {});
@@ -136,8 +186,19 @@ describe('WarehouseService — booking lifecycle', () => {
         status: BookingStatus.ACTIVE,
         receipt: { id: 'receipt-1', status: ReceiptStatus.ACTIVE, lien: null },
       });
+      stock.lock.mockResolvedValueOnce({ balance: new Prisma.Decimal(0) });
       await service.completeBooking('operator-1', 'booking-1');
       expect(prisma.$transaction).toHaveBeenCalled();
+      expect(prisma.warehouseReceipt.update).toHaveBeenCalledWith(expect.objectContaining({ data: { status: ReceiptStatus.RELEASED } }));
+    });
+
+    it('refuses to complete while part of the goods is still in storage', async () => {
+      prisma.storageBooking.findUnique.mockResolvedValue({
+        ...baseBooking, status: BookingStatus.ACTIVE, receipt: { id: 'receipt-1', status: ReceiptStatus.ACTIVE, lien: null },
+      });
+      stock.lock.mockResolvedValueOnce({ balance: new Prisma.Decimal(4) });
+      await expect(service.completeBooking('operator-1', 'booking-1')).rejects.toThrow(/4 tons are still in storage/);
+      expect(prisma.storageBooking.updateMany).not.toHaveBeenCalled();
     });
 
     it('refuses to complete while an active bank lien exists on the receipt', async () => {
@@ -149,6 +210,13 @@ describe('WarehouseService — booking lifecycle', () => {
       await expect(service.completeBooking('operator-1', 'booking-1')).rejects.toThrow(
         /active bank lien/,
       );
+    });
+
+    it('refuses to complete without an APPROVED gate-out pass', async () => {
+      prisma.storageBooking.findUnique.mockResolvedValue({ ...baseBooking, status: BookingStatus.ACTIVE, receipt: null });
+      prisma.gateOutPass.findFirst.mockResolvedValue(null);
+      await expect(service.completeBooking('operator-1', 'booking-1')).rejects.toThrow(/approved gate-out pass/);
+      expect(prisma.gateOutPass.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { bookingId: 'booking-1', status: 'APPROVED' } }));
     });
 
     it('cannot complete a booking that is still REQUESTED', async () => {

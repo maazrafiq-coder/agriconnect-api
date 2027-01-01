@@ -1,11 +1,15 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { withAgriConnectId } from '../common/utils/agri-connect-id.util';
+import { NotificationType } from '@prisma/client';
+import { recordAudit } from '../common/utils/audit.util';
+import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateProfileDto } from './dto/update-profile.dto';
 
+import { destination } from '../notifications/destinations';
 @Injectable()
 export class UsersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private prisma: PrismaService, private notifications: NotificationsService) {}
 
   async getProfile(userId: string) {
     const user = await this.prisma.user.findUnique({
@@ -20,6 +24,9 @@ export class UsersService {
           select: {
             productsAsSeller: true, ordersAsSeller: true,
             ordersAsBuyer: true,
+            // Warehouse operators' "listings" are warehouses, not products —
+            // without this the profile tab showed 0 listings for them.
+            warehouseProfiles: true,
           },
         },
       },
@@ -122,7 +129,7 @@ export class UsersService {
         kycInfoRequestNote: true, kycInfoRequestedAt: true,
         createdAt: true, updatedAt: true,
         profile: true,
-        warehouseProfile: true,
+        warehouseProfiles: true,
         testingAgencyProfile: true,
         transportProfile: true,
         kycDocuments: {
@@ -182,20 +189,58 @@ export class UsersService {
   // Admin: approve / reject KYC. "Request more info" is handled separately
   // by ReviewService.requestClarification (see UsersController.adminKyc) —
   // this method only ever receives APPROVED or REJECTED now.
-  async adminUpdateKyc(userId: string, status: 'APPROVED' | 'REJECTED', note?: string) {
-    return this.prisma.user.update({
-      where: { id: userId },
-      data: {
-        kycStatus: status,
-        kycApprovedAt: status === 'APPROVED' ? new Date() : null,
-        kycRejectedAt: status === 'REJECTED' ? new Date() : null,
-        kycRejectionNote: status === 'REJECTED' ? note : null,
-      },
+  // Approving/rejecting the account is the actual decision point — the
+  // individual KycDocument rows were otherwise left at their upload-time
+  // "pending" status forever, so "My Portal → Documents" kept showing
+  // "Pending Review" on every document even long after the account (and
+  // implicitly its documents) had been approved. Sync them here so the
+  // per-document status reflects the outcome the admin actually decided.
+  async adminUpdateKyc(userId: string, status: 'APPROVED' | 'REJECTED', note?: string, actorId?: string) {
+    const documentStatus = status === 'APPROVED' ? 'approved' : 'rejected';
+    const now = new Date();
+
+    const [user] = await this.prisma.$transaction([
+      this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          kycStatus: status,
+          kycApprovedAt: status === 'APPROVED' ? now : null,
+          kycRejectedAt: status === 'REJECTED' ? now : null,
+          kycRejectionNote: status === 'REJECTED' ? note : null,
+        },
+      }),
+      this.prisma.kycDocument.updateMany({
+        where: { userId, status: 'pending' },
+        data: {
+          status: documentStatus,
+          reviewedAt: now,
+          ...(status === 'REJECTED' && note ? { reviewNote: note } : {}),
+        },
+      }),
+    ]);
+
+    await recordAudit(this.prisma, actorId, status === 'APPROVED' ? 'kyc_approved' : 'kyc_rejected', 'user', userId, { note });
+    await this.notifications.notify({
+      userId,
+      type: NotificationType.KYC_UPDATE,
+      title: status === 'APPROVED' ? 'Your account was approved' : 'Your registration was not approved',
+      body: status === 'APPROVED'
+        ? 'You can now list, make offers and use every service on AgriConnect.'
+        : `Reason: ${note || 'not provided'}. Contact support if you think this is a mistake.`,
+      data: destination('/account', { tab: 'profile', entityType: 'kyc', entityId: userId }),
     });
+    return user;
   }
 
   // Admin: suspend / activate user
-  async adminSetActive(userId: string, isActive: boolean) {
-    return this.prisma.user.update({ where: { id: userId }, data: { isActive } });
+  async adminSetActive(userId: string, isActive: boolean, actorId?: string) {
+    const user = await this.prisma.user.update({ where: { id: userId }, data: { isActive } });
+    // Suspension must end existing sessions immediately. (Access tokens are
+    // also rejected live by JwtStrategy; this stops refresh as well.)
+    if (!isActive) {
+      await this.prisma.refreshToken.updateMany({ where: { userId }, data: { isRevoked: true } });
+    }
+    await recordAudit(this.prisma, actorId, isActive ? 'user_reactivated' : 'user_suspended', 'user', userId);
+    return user;
   }
 }

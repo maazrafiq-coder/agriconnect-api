@@ -6,6 +6,10 @@ import * as compression from 'compression';
 import * as cookieParser from 'cookie-parser';
 import { mkdirSync } from 'fs';
 import { AppModule } from './app.module';
+import { buildCorsOptions } from './config/cors.config';
+import { appLogger } from './common/logging/app-logger';
+import { requestIdMiddleware } from './common/logging/request-id.middleware';
+import { initSentry } from './common/observability/sentry';
 
 // Multer's diskStorage does NOT create missing destination directories —
 // it throws ENOENT on the first upload if they don't already exist. These
@@ -23,7 +27,17 @@ function ensureUploadDirsExist() {
 async function bootstrap() {
   ensureUploadDirsExist();
 
-  const app = await NestFactory.create(AppModule);
+  initSentry();
+  const app = await NestFactory.create(AppModule, { logger: appLogger });
+
+  // Behind Railway/nginx, req.ip is the proxy unless told how many hops to
+  // trust — which would make the rate limiter treat every user as one client.
+  if (process.env.TRUST_PROXY !== undefined && process.env.TRUST_PROXY !== '') {
+    (app as any).set('trust proxy', Number(process.env.TRUST_PROXY));
+  }
+  app.use(requestIdMiddleware);
+  // Finish in-flight requests and close the DB cleanly on SIGTERM (deploys).
+  app.enableShutdownHooks();
 
   // ─── SECURITY HEADERS ───────────────────────────────────────────────────────
   app.use(helmet());
@@ -32,10 +46,8 @@ async function bootstrap() {
 
   // ─── CORS ────────────────────────────────────────────────────────────────
   app.enableCors({
-    origin: process.env.FRONTEND_URL || 'http://localhost:5173',
-    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
-    credentials: true, // required so the httpOnly refresh-token cookie is sent/received
+    ...buildCorsOptions(process.env.FRONTEND_URL),
+    exposedHeaders: ['X-Request-Id'],
   });
 
   // ─── GLOBAL PREFIX ────────────────────────────────────────────────────────
@@ -75,10 +87,34 @@ async function bootstrap() {
     .addTag('transport', 'Transport providers and bookings')
     .build();
 
-  const document = SwaggerModule.createDocument(app, config);
-  SwaggerModule.setup('docs', app, document, {
-    swaggerOptions: { persistAuthorization: true },
-  });
+  // Swagger exposes the full API surface. Open by default outside
+  // production; in production it is OFF unless ENABLE_SWAGGER=true, and
+  // even then it requires HTTP basic auth (SWAGGER_USER / SWAGGER_PASSWORD).
+  const isProd = process.env.NODE_ENV === 'production';
+  const swaggerEnabled = !isProd || process.env.ENABLE_SWAGGER === 'true';
+  if (swaggerEnabled) {
+    if (isProd) {
+      const user = process.env.SWAGGER_USER;
+      const pass = process.env.SWAGGER_PASSWORD;
+      if (!user || !pass) {
+        throw new Error('ENABLE_SWAGGER=true in production requires SWAGGER_USER and SWAGGER_PASSWORD');
+      }
+      const expected = 'Basic ' + Buffer.from(`${user}:${pass}`).toString('base64');
+      app.use(['/docs', '/docs-json'], (req: any, res: any, next: any) => {
+        if (req.headers.authorization === expected) return next();
+        res.setHeader('WWW-Authenticate', 'Basic realm="AgriConnect API docs"');
+        res.status(401).send('Authentication required');
+      });
+    }
+    const document = SwaggerModule.createDocument(app, config);
+    SwaggerModule.setup('docs', app, document, {
+      swaggerOptions: { persistAuthorization: true },
+    });
+  }
+
+  if (isProd && process.env.OTP_DEV_MODE === 'true') {
+    appLogger.warn('⚠️  OTP_DEV_MODE is ON in production (ALLOW_INSECURE_DEV_OTP) — code 000000 is accepted for EVERY account. Do not leave this on for real users.');
+  }
 
   // ─── START ────────────────────────────────────────────────────────────────
   const port = process.env.PORT || 3000;
@@ -89,7 +125,7 @@ async function bootstrap() {
   console.log('─────────────────────────────────────────');
   console.log(`🚀  Server:  http://localhost:${port}`);
   console.log(`📋  API:     http://localhost:${port}/${apiPrefix}`);
-  console.log(`📖  Docs:    http://localhost:${port}/docs`);
+  if (swaggerEnabled) console.log(`📖  Docs:    http://localhost:${port}/docs`);
   console.log(`🌱  Env:     ${process.env.NODE_ENV || 'development'}`);
   console.log('─────────────────────────────────────────');
 }

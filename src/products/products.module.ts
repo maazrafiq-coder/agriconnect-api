@@ -15,7 +15,13 @@ import { ProductsController } from './products.controller';
         // Listing photos are public-facing (unlike KYC docs) but still
         // go through StorageService.getPresignedUrl at read-time rather
         // than a permanent public URL — see products.service.ts.
-        storage: s3MulterStorage(config, { folder: 'products', filenamePrefix: 'product' }),
+        storage: s3MulterStorage(config, {
+          folder: 'products',
+          filenamePrefix: 'product',
+          // Listing photos may also be WebP (phone cameras / web exports);
+          // PDFs stay allowed for the existing certificate/report uploads.
+          allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
+        }),
         limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
       }),
     }),

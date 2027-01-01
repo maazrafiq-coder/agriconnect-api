@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ServeStaticModule } from '@nestjs/serve-static';
+import { ScheduleModule } from '@nestjs/schedule';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { join } from 'path';
 
@@ -11,13 +12,27 @@ import { AuthModule } from './auth/auth.module';
 import { UsersModule } from './users/users.module';
 import { ProductsModule } from './products/products.module';
 import { OffersModule } from './offers/offers.module';
+import { SettingsModule } from './settings/settings.module';
+import { StockModule } from './stock/stock.module';
+import { InstitutionsModule } from './institutions/institutions.module';
+import { LoansModule } from './loans/loans.module';
+import { AuctionsModule } from './auctions/auctions.module';
+import { InsuranceModule } from './insurance/insurance.module';
+import { RiceModule } from './rice/rice.module';
 import { WarehouseModule } from './warehouse/warehouse.module';
 import { TestingModule } from './testing/testing.module';
+import { PaymentsModule } from './payments/payments.module';
 import { HealthModule } from './health/health.module';
 import { CategoriesModule } from './categories/categories.module';
 import { CatalogModule } from './catalog/catalog.module';
+import { QualityModule } from './quality/quality.module';
 import { MediaModule } from './media/media.module';
 import { ReviewModule } from './review/review.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { StatsModule } from './stats/stats.module';
+import { AuditModule } from './audit/audit.module';
+import { AdminReviewModule } from './admin-review/admin-review.module';
+import { CmsModule } from './cms/cms.module';
 import { AllExceptionsFilter } from './common/filters/http-exception.filter';
 import { envValidationSchema } from './config/env.validation';
 
@@ -42,6 +57,9 @@ import { envValidationSchema } from './config/env.validation';
       serveRoot: '/uploads',
     }),
 
+    // Runs the @Cron jobs (loan reminders). Safe with several servers: each reminder is claimed in the database first.
+    ScheduleModule.forRoot(),
+
     // Core modules
     PrismaModule,
     StorageModule,
@@ -49,13 +67,27 @@ import { envValidationSchema } from './config/env.validation';
     UsersModule,
     ProductsModule,
     OffersModule,
+    SettingsModule,
+    StockModule,
+    InstitutionsModule,
+    LoansModule,
+    AuctionsModule,
+    InsuranceModule,
+    RiceModule,
     WarehouseModule,
     TestingModule,
+    PaymentsModule,
     HealthModule,
     CategoriesModule,
     CatalogModule,
+    QualityModule,
     MediaModule,
     ReviewModule,
+    NotificationsModule,
+    AdminReviewModule,
+    CmsModule,
+    AuditModule,
+    StatsModule,
   ],
   providers: [
     // Global exception filter

@@ -5,6 +5,11 @@ import * as bcrypt from 'bcrypt';
 const prisma = new PrismaClient();
 
 async function main() {
+  // The seed creates demo accounts with a publicly documented password
+  // (Admin@123). Never let it run against a production database by accident.
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_SEED_IN_PROD !== 'yes-i-understand') {
+    throw new Error('Refusing to seed: NODE_ENV=production. The seed creates demo users with known passwords.');
+  }
   console.log('🌱 Seeding AgriConnect database...');
 
   // ─── CATEGORIES ───────────────────────────────────────────────────────────
@@ -27,6 +32,16 @@ async function main() {
     { name: 'Other',          slug: 'other',           icon: '📦', sortOrder: 12 },
   ];
 
+  // Dev-only reference prices (PKR/ton) so receipts can be valued locally.
+  // In production an admin sets these in Settings → Fee & Commodity Prices.
+  for (const [label, pricePerTon] of [['Rice', 152000], ['Wheat', 110000], ['Maize', 95000]] as const) {
+    await prisma.commodityPrice.upsert({
+      where: { commodity: label.toLowerCase() },
+      update: {},
+      create: { commodity: label.toLowerCase(), label, pricePerTon },
+    });
+  }
+
   for (const cat of initialCategories) {
     await prisma.category.upsert({
       where: { slug: cat.slug },
@@ -35,6 +50,13 @@ async function main() {
     });
   }
   console.log(`  ✓ Seeded ${initialCategories.length} categories`);
+
+  // ─── QUALITY CATALOGUE (Milestone 6A) — additive, never overwrites admin edits
+  {
+    const { QualityService } = await import('../src/quality/quality.service');
+    const r = await new QualityService(prisma as any).seedDefaults();
+    console.log(`  ✓ Quality catalogue: +${r.crops} crops, +${r.metrics} metrics, +${r.stages} stages, +${r.links} links`);
+  }
 
   // ─── CITIES ───────────────────────────────────────────────────────────────
   const initialCities = [
@@ -63,12 +85,15 @@ async function main() {
   const cottonCategory = await prisma.category.findUnique({ where: { slug: 'cotton' } });
 
   const initialUnits = [
-    { name: 'kg', categoryId: null, sortOrder: 1 },
-    { name: 'Tons', categoryId: null, sortOrder: 2 },
-    { name: 'Maunds', categoryId: null, sortOrder: 3 },
-    { name: '40kg bags', categoryId: riceCategory?.id, sortOrder: 4 },
-    { name: '50kg bags', categoryId: riceCategory?.id, sortOrder: 5 },
-    { name: 'Bales', categoryId: cottonCategory?.id, sortOrder: 6 },
+    // Conversion (Milestone 2A): factorToBase = kg in ONE unit. Maund = 40 kg is the
+    // default and is editable by the administrator (Admin > Settings > Units).
+    { name: 'kg', categoryId: null, sortOrder: 1, symbol: 'kg', dimension: 'WEIGHT', isBase: true, factorToBase: 1 },
+    { name: 'Tons', categoryId: null, sortOrder: 2, symbol: 't', dimension: 'WEIGHT', factorToBase: 1000 },
+    { name: 'Maunds', categoryId: null, sortOrder: 3, symbol: 'md', dimension: 'WEIGHT', factorToBase: 40 },
+    { name: '40kg bags', categoryId: riceCategory?.id, sortOrder: 4, dimension: 'WEIGHT', factorToBase: 40 },
+    { name: '50kg bags', categoryId: riceCategory?.id, sortOrder: 5, dimension: 'WEIGHT', factorToBase: 50 },
+    { name: 'Bales', categoryId: cottonCategory?.id, sortOrder: 6 }, // not convertible until an admin sets its weight
+    { name: 'Quintal', categoryId: null, sortOrder: 7, symbol: 'q', dimension: 'WEIGHT', factorToBase: 100 },
   ];
   for (const unit of initialUnits) {
     const existing = await prisma.unit.findFirst({
@@ -101,6 +126,31 @@ async function main() {
         },
       },
     },
+  });
+
+  // ─── DEMO MODERATOR ──────────────────────────────────────────────────────
+  // Moderators review KYC and recommend; only ADMIN gives final approval.
+  const modHash = await bcrypt.hash('Moderator@123', 10);
+  await prisma.user.upsert({
+    where: { phoneNumber: '0300-6666666' },
+    update: {},
+    create: {
+      phoneNumber: '0300-6666666',
+      email: 'moderator@agriconnect.pk',
+      passwordHash: modHash,
+      role: UserRole.MODERATOR,
+      isPhoneVerified: true,
+      kycStatus: KycStatus.APPROVED,
+      profile: { create: { fullName: 'Demo Moderator', city: 'Lahore', province: 'Punjab' } },
+    },
+  });
+
+  // Platform fee: explicit row so the Admin → Settings screen shows a value.
+  // update:{} keeps whatever an admin has already set.
+  await prisma.platformSetting.upsert({
+    where: { key: 'platform_fee_pct' },
+    update: {},
+    create: { key: 'platform_fee_pct', value: '1.5' },
   });
 
   // ─── DEMO SELLER ─────────────────────────────────────────────────────────
@@ -174,7 +224,7 @@ async function main() {
           province: 'Punjab',
         },
       },
-      warehouseProfile: {
+      warehouseProfiles: {
         create: {
           name: 'Punjab Cold Chain Hub',
           type: WarehouseType.COLD_STORAGE,
@@ -362,6 +412,7 @@ async function main() {
   console.log('  Warehouse     0300-3333333    Warehouse@123');
   console.log('  Lab Agency    0300-4444444    Agency@123');
   console.log('  Transporter   0300-5555555    Transport@123');
+  console.log('  Moderator     0300-6666666    Moderator@123');
   console.log('');
 }
 

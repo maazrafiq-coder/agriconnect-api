@@ -20,6 +20,11 @@
  * attached to the request — this test is only about *routing*, not
  * authorization (that's covered separately in the IDOR/security pass).
  */
+
+process.env.FRONTEND_URL = 'http://localhost:3000';
+process.env.JWT_SECRET = 'test-jwt-secret-123456789012345678901234567890';
+process.env.JWT_REFRESH_SECRET = 'test-refresh-secret-123456789012345678901234567890';
+
 import { Test } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import { AppModule } from '../app.module';
@@ -43,7 +48,9 @@ function makePrismaStub(log: LogEntry[]): any {
           return (...args: any[]) => {
             log.push({ model: modelName, method, args: args[0] });
             if (method === 'findMany') return Promise.resolve([]);
-            if (method === 'count') return Promise.resolve(0);
+if (method === 'count') return Promise.resolve(0);
+if (method === 'groupBy') return Promise.resolve([]);
+if (method === 'updateMany') return Promise.resolve({ count: 0 });
             if (method === 'findUnique' || method === 'findFirst') return Promise.resolve(null);
             if (method === 'create' || method === 'update' || method === 'upsert')
               return Promise.resolve({ id: 'stub-id' });
@@ -193,12 +200,13 @@ describe('Round 2 / Milestone 1 — live route-ordering audit', () => {
     expect(hitFindUniqueWithDashboardAsId).toBe(false);
   });
 
-  test('GET /categories/admin/all and /cities/admin/all dispatch correctly', async () => {
-    for (const path of ['/categories/admin/all', '/cities/admin/all', '/units/admin/all']) {
-      const { status, log: calls } = await hit('GET', path);
-      console.log(`${path} ->`, status, JSON.stringify(calls));
-    }
-  });
+ test('GET /categories/admin/all and /cities/admin/all dispatch correctly', async () => {
+  for (const path of ['/categories/admin/all', '/cities/admin/all', '/units/admin/all']) {
+    const { status, log: calls } = await hit('GET', path);
+    console.log(`${path} ->`, status, JSON.stringify(calls));
+    expect(status).toBe(200);
+  }
+});
 
   test('GET /testing/agencies/admin/all and /transport/providers/admin/all', async () => {
     for (const path of ['/testing/admin/all', '/transport/admin/all']) {
@@ -241,6 +249,33 @@ describe('Round 2 / Milestone 1 — live route-ordering audit', () => {
     expect(touchedUserUpdate).toBe(true);
   });
 
+test('Notifications: GET /unread-count and PATCH /read-all dispatch to their handlers, not :id/read', async () => {
+  const a = await hit('GET', '/notifications/unread-count');
+  expect(a.status).toBe(200);
+  expect(a.log.some((c) => c.model === 'notification' && c.method === 'count' && c.args?.where?.userId === 'test-admin-id')).toBe(true);
+
+  log.length = 0;
+
+  const b = await hit('PATCH', '/notifications/read-all');
+  expect(b.status).toBe(200);
+  expect(b.log.some((c) => c.model === 'notification' && c.method === 'updateMany')).toBe(true);
+  expect(b.log.some((c) => c.model === 'notification' && c.method === 'findUnique')).toBe(false);
+});
+
+  test('GET /admin-review/:type/:id reaches the admin-review lookup for the right listing', async () => {
+    const { log: calls } = await hit('GET', '/admin-review/warehouse/fake-wh-id');
+    expect(calls.some((c) => c.model === 'warehouseProfile' && c.method === 'findUnique' && c.args?.where?.id === 'fake-wh-id')).toBe(true);
+  });
+
+  test('GET /warehouse/bookings/:id/messages is its own route, not bookings/:id', async () => {
+    const { log: calls } = await hit('GET', '/warehouse/bookings/fake-b1/messages');
+    // assertBookingParticipant looks the booking up first; getBooking would
+    // include `receipt` in its query instead of the participant `select`.
+    const lookup = calls.find((c) => c.model === 'storageBooking' && c.method === 'findUnique');
+    expect(lookup?.args?.where?.id).toBe('fake-b1');
+    expect(lookup?.args?.select).toBeDefined();
+  });
+
   test('PATCH /warehouse/admin/:id/verify dispatches to the admin-verify handler', async () => {
     const { status, log: calls } = await hit('PATCH', '/warehouse/admin/fake-wh-id/verify');
     console.log('PATCH warehouse/admin/:id/verify ->', status, JSON.stringify(calls));
@@ -280,7 +315,7 @@ describe('Round 2 / Milestone 1 — live route-ordering audit', () => {
     // but worth a live check now that there are two ':id'-shaped route
     // families under the same 'clarifications' prefix).
     const lookedUpOwnWarehouseProfile = calls.some(
-      (c) => c.model === 'warehouseProfile' && c.method === 'findUnique' && c.args?.where?.userId === 'test-admin-id',
+      (c) => c.model === 'warehouseProfile' && c.method === 'findMany' && c.args?.where?.userId === 'test-admin-id',
     );
     expect(lookedUpOwnWarehouseProfile).toBe(true);
   });
